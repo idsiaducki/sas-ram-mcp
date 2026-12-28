@@ -1,0 +1,15 @@
+MCPRAM (sas-ram-mcp)
+Copyright 2026 Igor Dsiaducki
+
+This product includes original integration software licensed under the
+Apache License, Version 2.0 (see LICENSE).
+
+Third-Party Notices & Non-Ownership:
+- This project integrates with publicly documented SAS Retrieval Agent Manager
+  (SAS RAM) REST APIs and does not claim copyright ownership of SAS Retrieval
+  Agent Manager, SAS Viya, SASLogon, or SAS-authored OpenAPI specifications.
+- "SAS", "SAS Viya", "SASLogon", and "SAS Retrieval Agent Manager" are
+  trademarks or registered trademarks of SAS Institute Inc.
+- Third-party Python packages and runtime libraries pinned in requirements.lock
+  and the container base image remain the property of their respective copyright
+  holders and are subject to their respective open-source licenses.

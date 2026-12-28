@@ -1,0 +1,75 @@
+[build-system]
+requires = ["setuptools>=78.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sas-ram-mcp"
+version = "0.1.0"
+description = "Model Context Protocol (MCP) server for SAS Retrieval Agent Manager (SAS RAM)"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.12"
+maintainers = [
+    { name = "Igor Dsiaducki" },
+]
+keywords = ["mcp", "fastmcp", "sas", "sas-viya", "retrieval-agent-manager", "rag"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+]
+dependencies = [
+    "fastmcp>=3.0,<5.0",
+    "httpx>=0.28,<1.0",
+    "pydantic>=2.10,<3.0",
+    "pydantic-settings>=2.7,<3.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "mypy>=1.15,<3.0",
+    "pytest>=8.0,<10.0",
+    "pytest-asyncio>=0.25,<2.0",
+    "pyyaml>=6.0,<7.0",
+    "respx>=0.22,<1.0",
+    "ruff>=0.11,<1.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/idsiaducki/sas-ram-mcp"
+Repository = "https://github.com/idsiaducki/sas-ram-mcp"
+Issues = "https://github.com/idsiaducki/sas-ram-mcp/issues"
+
+[project.scripts]
+sas-ram-mcp = "sas_ram_mcp.main:main"
+sas-ram-mcp-login = "sas_ram_mcp.main:login_main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "requires_git: tests requiring the Git CLI and a writable temporary Git repository",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+mypy_path = "src"
+packages = ["sas_ram_mcp"]
+warn_unused_configs = true

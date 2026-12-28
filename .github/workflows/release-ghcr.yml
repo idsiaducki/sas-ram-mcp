@@ -1,0 +1,316 @@
+name: Release Container to GHCR
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Protected semantic version tag to publish (vX.Y.Z; must match checked-out tag ref)"
+        required: true
+        type: string
+      authorize_release:
+        description: "Type PUBLISH-GHCR-RELEASE to explicitly authorize manual GHCR publication"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release-ghcr-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PYTHON_VERSION: "3.12"
+  GHCR_REGISTRY: "ghcr.io"
+  GHCR_REPOSITORY: "idsiaducki/sas-ram-mcp"
+  GITLEAKS_IMAGE: "zricethezav/gitleaks:v8.24.2@sha256:b5918eb91b8d2473cec722f066abb4352e4ffdc4ec9f4283ec143aba9ec9ebc4"
+  TRIVY_IMAGE: "aquasec/trivy:0.60.0@sha256:91c3a842834563a6860dbaec5af7c1949df5caf988f9632ef5cbb0a5cd59d8f8"
+  SKOPEO_IMAGE: "quay.io/skopeo/stable:v1.18.0@sha256:c4c8a9d6fc95e331fa92fc31de3f6c9b5fe4761c82f0acb99669eef067fb7c33"
+  COSIGN_IMAGE: "gcr.io/projectsigstore/cosign:v2.4.3@sha256:c77247c92f4dfea851c70555738226498393e34e2f9ca83cb959e51c230e4ad7"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PIP_NO_CACHE_DIR: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  build-and-validate:
+    name: Build once, scan, and verify public-release clearance
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      image_tar_sha256: ${{ steps.build.outputs.image_tar_sha256 }}
+      source_commit_sha: ${{ steps.build.outputs.source_commit_sha }}
+      workflow_run_id: ${{ steps.build.outputs.workflow_run_id }}
+    steps:
+      - name: Enforce manual authorization and protected semver release ref
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_AUTHORIZE: ${{ inputs.authorize_release }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO_NAME: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "${INPUT_AUTHORIZE}" != "PUBLISH-GHCR-RELEASE" ]; then
+            echo "ERROR: Explicit operator authorization phrase 'PUBLISH-GHCR-RELEASE' is required." >&2
+            exit 1
+          fi
+          if [ "${REPO_NAME}" != "${GHCR_REPOSITORY}" ]; then
+            echo "ERROR: Refusing release from unexpected repository '${REPO_NAME}'." >&2
+            exit 1
+          fi
+          if [ "${REF_TYPE}" != "tag" ]; then
+            echo "ERROR: Release workflow must run on a protected semantic version tag ref (got ref_type='${REF_TYPE}')." >&2
+            exit 1
+          fi
+          if ! printf '%s\n' "${INPUT_RELEASE_TAG}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "ERROR: release_tag must match semantic version 'vX.Y.Z' (never 'latest')." >&2
+            exit 1
+          fi
+          if [ "${REF_NAME}" != "${INPUT_RELEASE_TAG}" ]; then
+            echo "ERROR: Checked-out tag '${REF_NAME}' does not match release_tag '${INPUT_RELEASE_TAG}'." >&2
+            exit 1
+          fi
+
+      - name: Checkout tagged release commit with full history
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Gitleaks secret scan
+        run: |
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/repo:ro" \
+            "${GITLEAKS_IMAGE}" \
+            detect --source /repo --config /repo/.gitleaks.toml --verbose --redact
+
+      - name: Run pre-build static, dependency, and test gates
+        run: |
+          export HOME="$(mktemp -d)"
+          unset SAS_RAM_ACCESS_TOKEN SAS_RAM_BASE_URL SAS_RAM_MCP_JWT_SIGNING_KEY || true
+          ./scripts/ci/verify_base_digest.sh Dockerfile
+          python -m venv /tmp/rel-venv
+          /tmp/rel-venv/bin/pip install --require-hashes --no-deps -r requirements.lock
+          /tmp/rel-venv/bin/pip install --no-deps .
+          /tmp/rel-venv/bin/pip check
+          /tmp/rel-venv/bin/pip install -r requirements-ci.txt
+          PATH="/tmp/rel-venv/bin:${PATH}" ./scripts/ci/verify_lockfile.sh requirements.lock --validate
+          /tmp/rel-venv/bin/ruff check .
+          /tmp/rel-venv/bin/ruff format --check .
+          /tmp/rel-venv/bin/mypy src
+          /tmp/rel-venv/bin/bandit -r src -ll -ii
+          /tmp/rel-venv/bin/pip-audit -r requirements.lock --strict --progress-spinner off
+          /tmp/rel-venv/bin/pytest -v
+          rm -rf "${HOME}" /tmp/rel-venv
+
+      - name: Build single OCI archive (never rebuilt during promotion)
+        id: build
+        run: |
+          set -euo pipefail
+          mkdir -p _build
+          docker buildx build \
+            --build-arg "SOURCE_COMMIT_SHA=${GITHUB_SHA}" \
+            --tag "sas-ram-mcp:sha-${GITHUB_SHA}" \
+            --output "type=docker,dest=_build/image.tar" \
+            .
+          sha256sum _build/image.tar > _build/image.tar.sha256
+          TAR_SHA="$(awk '{print $1}' _build/image.tar.sha256)"
+          echo "image_tar_sha256=${TAR_SHA}" >> "${GITHUB_OUTPUT}"
+          echo "source_commit_sha=${GITHUB_SHA}" >> "${GITHUB_OUTPUT}"
+          echo "workflow_run_id=${GITHUB_RUN_ID}" >> "${GITHUB_OUTPUT}"
+
+      - name: Generate CycloneDX SBOM from exact archive
+        run: |
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/work" \
+            "${TRIVY_IMAGE}" \
+            image --input /work/_build/image.tar \
+            --format cyclonedx \
+            --output /work/_build/sbom-image.cdx.json \
+            --no-progress
+          sha256sum _build/sbom-image.cdx.json > _build/sbom-image.cdx.json.sha256
+
+      - name: Run unfiltered Trivy CRITICAL,HIGH scan on exact archive
+        run: |
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/work" \
+            "${TRIVY_IMAGE}" \
+            image --input /work/_build/image.tar \
+            --scanners vuln \
+            --severity CRITICAL,HIGH \
+            --format json \
+            --output /work/_build/trivy-image.json \
+            --no-progress
+
+      - name: Evaluate fail-closed container vulnerability policy
+        run: |
+          python3 scripts/ci/evaluate_container_vulnerabilities.py \
+            _build/trivy-image.json \
+            security/container-vulnerability-policy.json
+
+      - name: Generate SLSA-compatible provenance metadata
+        run: |
+          export IMAGE_REF="${GHCR_REGISTRY}/${GHCR_REPOSITORY}:sha-${GITHUB_SHA}"
+          export IMAGE_DIGEST="sha256:$(awk '{print $1}' _build/image.tar.sha256)"
+          export CI_COMMIT_SHA="${GITHUB_SHA}"
+          export SBOM_SHA256="$(awk '{print $1}' _build/sbom-image.cdx.json.sha256)"
+          export CI_RUNNER_DESCRIPTION="github-actions:${GITHUB_RUN_ID}"
+          ./scripts/ci/generate_provenance.sh _build/provenance.json
+
+      - name: Enforce public-release security clearance (fail-closed)
+        run: |
+          python3 scripts/ci/validate_vex_clearance.py \
+            --vex security/openvex/v1.0.0.json \
+            --trivy _build/trivy-image.json \
+            --sbom _build/sbom-image.cdx.json \
+            --provenance _build/provenance.json \
+            --clearance security/v1-container-clearance.json \
+            --policy security/container-vulnerability-policy.json \
+            --mode public-release
+
+      - name: Upload verified release candidate bundle
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v4
+        with:
+          name: verified-release-bundle
+          retention-days: 7
+          path: |
+            _build/image.tar
+            _build/image.tar.sha256
+            _build/sbom-image.cdx.json
+            _build/sbom-image.cdx.json.sha256
+            _build/trivy-image.json
+            _build/provenance.json
+
+  publish-ghcr:
+    name: Promote exact validated archive to GHCR (rootless Skopeo)
+    needs:
+      - build-and-validate
+    runs-on: ubuntu-latest
+    # Configure required reviewers on the 'ghcr-release' GitHub Environment when supported;
+    # explicit 'authorize_release' input enforces fail-closed manual authorization on all plans.
+    environment: ghcr-release
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository (publisher script only)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+
+      - name: Download exact verified release bundle
+        uses: actions/download-artifact@fa0a91b85d4f404e4b4e0313375f4b4d493a594b # v4
+        with:
+          name: verified-release-bundle
+          path: _build
+
+      - name: Promote exact _build/image.tar to GHCR via rootless pinned Skopeo (no Docker daemon)
+        env:
+          GHCR_REGISTRY: ${{ env.GHCR_REGISTRY }}
+          GHCR_REPOSITORY: ${{ env.GHCR_REPOSITORY }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXPECTED_IMAGE_TAR_SHA256: ${{ needs.build-and-validate.outputs.image_tar_sha256 }}
+          EXPECTED_SOURCE_COMMIT_SHA: ${{ needs.build-and-validate.outputs.source_commit_sha }}
+          EXPECTED_WORKFLOW_RUN_ID: ${{ needs.build-and-validate.outputs.workflow_run_id }}
+        run: |
+          set -euo pipefail
+          podman run --rm --userns=keep-id \
+            -e GHCR_REGISTRY \
+            -e GHCR_REPOSITORY \
+            -e GITHUB_SHA \
+            -e GITHUB_ACTOR \
+            -e GITHUB_TOKEN \
+            -e GITHUB_RUN_ID \
+            -e RELEASE_TAG \
+            -e EXPECTED_IMAGE_TAR_SHA256 \
+            -e EXPECTED_SOURCE_COMMIT_SHA \
+            -e EXPECTED_WORKFLOW_RUN_ID \
+            -v "${GITHUB_WORKSPACE}:/work:Z" \
+            -w /work \
+            "${SKOPEO_IMAGE}" \
+            python3 scripts/ci/publish_ghcr_release.py
+
+      - name: Upload published immutable GHCR reference metadata
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v4
+        with:
+          name: ghcr-published-metadata
+          retention-days: 30
+          path: |
+            _build/ghcr-published-image.txt
+            _build/ghcr-published-digest.txt
+            _build/sbom-image.cdx.json
+            _build/sbom-image.cdx.json.sha256
+            _build/trivy-image.json
+            _build/provenance.json
+
+  attest-and-sign:
+    name: Attest build provenance and sign published GHCR digest
+    needs:
+      - build-and-validate
+      - publish-ghcr
+    runs-on: ubuntu-latest
+    environment: ghcr-release
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download published metadata and SBOM
+        uses: actions/download-artifact@fa0a91b85d4f404e4b4e0313375f4b4d493a594b # v4
+        with:
+          name: ghcr-published-metadata
+          path: _build
+
+      - name: Read verified remote OCI manifest digest
+        id: digest
+        run: |
+          set -euo pipefail
+          DIGEST="$(tr -d '[:space:]' < _build/ghcr-published-digest.txt)"
+          IMAGE_REF="$(tr -d '[:space:]' < _build/ghcr-published-image.txt)"
+          if ! printf '%s\n' "${DIGEST}" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+            echo "ERROR: Invalid published digest format." >&2
+            exit 1
+          fi
+          echo "digest=${DIGEST}" >> "${GITHUB_OUTPUT}"
+          echo "image_ref=${IMAGE_REF}" >> "${GITHUB_OUTPUT}"
+
+      - name: Publish GitHub build provenance attestation for published digest
+        uses: actions/attest-build-provenance@9df8ad2bfc2c0e52cd38ec913250c6b1d4286121 # v2
+        with:
+          subject-name: ${{ env.GHCR_REGISTRY }}/${{ env.GHCR_REPOSITORY }}
+          subject-digest: ${{ steps.digest.outputs.digest }}
+          push-to-registry: true
+
+      - name: Sign published digest and attach CycloneDX SBOM via keyless Cosign OIDC
+        env:
+          IMAGE_REF: ${{ steps.digest.outputs.image_ref }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tmp_cfg="$(mktemp -d)"
+          chmod 700 "${tmp_cfg}"
+          trap 'rm -rf "${tmp_cfg}"' EXIT
+          printf '%s' "${GITHUB_TOKEN}" | docker --config "${tmp_cfg}" login "${GHCR_REGISTRY}" \
+            -u "${GITHUB_ACTOR}" --password-stdin >/dev/null
+          chmod 600 "${tmp_cfg}/config.json"
+          docker run --rm \
+            -e COSIGN_EXPERIMENTAL=1 \
+            -e ACTIONS_ID_TOKEN_REQUEST_URL \
+            -e ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+            -v "${tmp_cfg}:/root/.docker:ro" \
+            -v "${GITHUB_WORKSPACE}/_build:/work:ro" \
+            "${COSIGN_IMAGE}" \
+            sign --yes "${IMAGE_REF}"
+          docker run --rm \
+            -e COSIGN_EXPERIMENTAL=1 \
+            -e ACTIONS_ID_TOKEN_REQUEST_URL \
+            -e ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+            -v "${tmp_cfg}:/root/.docker:ro" \
+            -v "${GITHUB_WORKSPACE}/_build:/work:ro" \
+            "${COSIGN_IMAGE}" \
+            attest --predicate /work/sbom-image.cdx.json --type cyclonedx --yes "${IMAGE_REF}"

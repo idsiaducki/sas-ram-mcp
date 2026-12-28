@@ -1,0 +1,330 @@
+"""Offline unit tests for scripts/ci/publish_ghcr_release.py."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import importlib.util
+import stat
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SCRIPT_PATH = REPO_ROOT / "scripts" / "ci" / "publish_ghcr_release.py"
+
+_SPEC = importlib.util.spec_from_file_location("publish_ghcr_release", SCRIPT_PATH)
+assert _SPEC is not None and _SPEC.loader is not None
+_MOD = importlib.util.module_from_spec(_SPEC)
+sys.modules["publish_ghcr_release"] = _MOD
+_SPEC.loader.exec_module(_MOD)
+
+VALID_COMMIT_SHA = "489c923a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e"
+VALID_MANIFEST_DIGEST = "sha256:" + ("a1b2c3d4" * 8)
+OTHER_MANIFEST_DIGEST = "sha256:" + ("f9e8d7c6" * 8)
+ACTOR = "idsiaducki"
+FAKE_TOKEN = "ghs_FakeShortLivedGitHubActionsToken987654321"
+
+
+def _prepare_build_dir(tmp_path: Path) -> Path:
+    build_dir = tmp_path / "_build"
+    build_dir.mkdir(parents=True, exist_ok=True)
+    tar_bytes = b"fake-oci-tarball-bytes-distinct-from-manifest-digest"
+    (build_dir / "image.tar").write_bytes(tar_bytes)
+    tar_sha = hashlib.sha256(tar_bytes).hexdigest()
+    (build_dir / "image.tar.sha256").write_text(f"{tar_sha}  _build/image.tar\n", encoding="utf-8")
+    (build_dir / "sbom-image.cdx.json").write_text('{"bomFormat":"CycloneDX"}\n', encoding="utf-8")
+    (build_dir / "sbom-image.cdx.json.sha256").write_text(
+        f"{'0' * 64}  _build/sbom-image.cdx.json\n", encoding="utf-8"
+    )
+    (build_dir / "trivy-image.json").write_text('{"Results":[]}\n', encoding="utf-8")
+    (build_dir / "provenance.json").write_text('{"_type":"in-toto"}\n', encoding="utf-8")
+    return build_dir
+
+
+def _completed(
+    args: list[str],
+    *,
+    returncode: int = 0,
+    stdout: str = "",
+    stderr: str = "",
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(
+        args=args, returncode=returncode, stdout=stdout, stderr=stderr
+    )
+
+
+def test_ghcr_destination_sha_and_tag_validation() -> None:
+    assert _MOD.validate_ghcr_destination("ghcr.io", "idsiaducki/sas-ram-mcp") == (
+        "ghcr.io",
+        "idsiaducki/sas-ram-mcp",
+    )
+    for bad_reg in ("", "https://ghcr.io", "docker.io", "ghcr.io.evil.example"):
+        with pytest.raises(_MOD.PublishError, match="GHCR registry"):
+            _MOD.validate_ghcr_destination(bad_reg, "idsiaducki/sas-ram-mcp")
+
+    for bad_repo in (
+        "",
+        "idsiaducki/sas-ram-mcp:latest",
+        "other/sas-ram-mcp",
+        "ghcr.io/idsiaducki/sas-ram-mcp",
+    ):
+        with pytest.raises(_MOD.PublishError, match="GHCR repository"):
+            _MOD.validate_ghcr_destination("ghcr.io", bad_repo)
+
+    assert _MOD.validate_commit_sha(VALID_COMMIT_SHA) == VALID_COMMIT_SHA
+    for bad_sha in ("", "489c923", VALID_COMMIT_SHA.upper(), "latest"):
+        with pytest.raises(_MOD.PublishError, match="commit SHA"):
+            _MOD.validate_commit_sha(bad_sha)
+
+    assert _MOD.validate_release_tag(None) is None
+    assert _MOD.validate_release_tag("v1.0.0") == "v1.0.0"
+    for bad_tag in ("latest", "v1.0", "1.0.0", "v1.0.0-rc1"):
+        with pytest.raises(_MOD.PublishError, match="release tag"):
+            _MOD.validate_release_tag(bad_tag)
+
+
+def test_archive_integrity_tamper_fails_closed_before_login(tmp_path: Path) -> None:
+    build_dir = _prepare_build_dir(tmp_path)
+    (build_dir / "image.tar").write_bytes(b"tampered-archive-bytes")
+    with (
+        patch.object(_MOD.subprocess, "run") as mock_run,
+        pytest.raises(_MOD.PublishError, match="Archive integrity failure"),
+    ):
+        _MOD.publish_archive_to_ghcr(
+            build_dir=build_dir,
+            registry_host="ghcr.io",
+            repository="idsiaducki/sas-ram-mcp",
+            commit_sha=VALID_COMMIT_SHA,
+            actor=ACTOR,
+            token=FAKE_TOKEN,
+        )
+    mock_run.assert_not_called()
+
+
+def test_successful_same_artifact_promotion_and_cleanup(tmp_path: Path) -> None:
+    build_dir = _prepare_build_dir(tmp_path)
+    tar_sha = "sha256:" + hashlib.sha256((build_dir / "image.tar").read_bytes()).hexdigest()
+    assert tar_sha != VALID_MANIFEST_DIGEST
+
+    observed_auth_paths: list[Path] = []
+    observed_modes: list[tuple[int, int]] = []
+    copied_targets: list[str] = []
+
+    def _fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        authfile = Path(cmd[cmd.index("--authfile") + 1])
+        observed_auth_paths.append(authfile)
+        observed_modes.append(
+            (
+                stat.S_IMODE(authfile.parent.stat().st_mode),
+                stat.S_IMODE(authfile.stat().st_mode),
+            )
+        )
+        for arg in cmd:
+            assert FAKE_TOKEN not in arg
+            assert "tls-verify=false" not in arg.lower()
+            assert "insecure" not in arg.lower()
+
+        if cmd[1] == "login":
+            assert kwargs.get("input") == FAKE_TOKEN
+            assert "--password-stdin" in cmd
+            return _completed(cmd, returncode=0)
+        if cmd[1] == "copy":
+            assert "input" not in kwargs
+            assert cmd[-2] == f"docker-archive:{build_dir / 'image.tar'}"
+            assert ":latest" not in cmd[-1]
+            copied_targets.append(cmd[-1])
+            Path(cmd[cmd.index("--digestfile") + 1]).write_text(
+                f"{VALID_MANIFEST_DIGEST}\n", encoding="utf-8"
+            )
+            return _completed(cmd, returncode=0)
+        if cmd[1] == "inspect":
+            return _completed(cmd, returncode=0, stdout=f"{VALID_MANIFEST_DIGEST}\n")
+        raise AssertionError(cmd)
+
+    with patch.object(_MOD.subprocess, "run", side_effect=_fake_run):
+        ref = _MOD.publish_archive_to_ghcr(
+            build_dir=build_dir,
+            registry_host="ghcr.io",
+            repository="idsiaducki/sas-ram-mcp",
+            commit_sha=VALID_COMMIT_SHA,
+            actor=ACTOR,
+            token=FAKE_TOKEN,
+            release_tag="v1.0.0",
+        )
+
+    expected_ref = f"ghcr.io/idsiaducki/sas-ram-mcp@{VALID_MANIFEST_DIGEST}"
+    assert ref == expected_ref
+    assert copied_targets == [
+        f"docker://ghcr.io/idsiaducki/sas-ram-mcp:sha-{VALID_COMMIT_SHA}",
+        "docker://ghcr.io/idsiaducki/sas-ram-mcp:v1.0.0",
+    ]
+    assert (build_dir / "ghcr-published-image.txt").read_text(
+        encoding="utf-8"
+    ) == f"{expected_ref}\n"
+    assert (build_dir / "ghcr-published-digest.txt").read_text(encoding="utf-8") == (
+        f"{VALID_MANIFEST_DIGEST}\n"
+    )
+    for dir_mode, file_mode in observed_modes:
+        assert dir_mode == 0o700
+        assert file_mode == 0o600
+    for authfile in observed_auth_paths:
+        assert not authfile.exists()
+        assert not authfile.parent.exists()
+
+
+def test_auth_failure_redacts_token_and_digest_mismatch_fails_closed(tmp_path: Path) -> None:
+    build_dir = _prepare_build_dir(tmp_path / "auth_fail")
+    basic_b64 = base64.b64encode(f"{ACTOR}:{FAKE_TOKEN}".encode()).decode("ascii")
+    auth_dirs: list[Path] = []
+
+    def _fail_login(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        auth_dirs.append(Path(cmd[cmd.index("--authfile") + 1]).parent)
+        return _completed(
+            cmd,
+            returncode=1,
+            stderr=f"denied token={FAKE_TOKEN} Authorization: Basic {basic_b64}",
+        )
+
+    with (
+        patch.object(_MOD.subprocess, "run", side_effect=_fail_login),
+        pytest.raises(_MOD.PublishError) as exc_info,
+    ):
+        _MOD.publish_archive_to_ghcr(
+            build_dir=build_dir,
+            registry_host="ghcr.io",
+            repository="idsiaducki/sas-ram-mcp",
+            commit_sha=VALID_COMMIT_SHA,
+            actor=ACTOR,
+            token=FAKE_TOKEN,
+        )
+    assert FAKE_TOKEN not in str(exc_info.value)
+    assert basic_b64 not in str(exc_info.value)
+    assert not (build_dir / "ghcr-published-image.txt").exists()
+    assert not (build_dir / "ghcr-published-digest.txt").exists()
+    for d in auth_dirs:
+        assert not d.exists()
+
+    # Remote digest mismatch fails closed
+    mismatch_dir = _prepare_build_dir(tmp_path / "mismatch")
+
+    def _mismatch(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if cmd[1] == "login":
+            return _completed(cmd, returncode=0)
+        if cmd[1] == "copy":
+            Path(cmd[cmd.index("--digestfile") + 1]).write_text(
+                f"{VALID_MANIFEST_DIGEST}\n", encoding="utf-8"
+            )
+            return _completed(cmd, returncode=0)
+        if cmd[1] == "inspect":
+            return _completed(cmd, returncode=0, stdout=f"{OTHER_MANIFEST_DIGEST}\n")
+        raise AssertionError(cmd)
+
+    with (
+        patch.object(_MOD.subprocess, "run", side_effect=_mismatch),
+        pytest.raises(_MOD.PublishError, match="digest mismatch"),
+    ):
+        _MOD.publish_archive_to_ghcr(
+            build_dir=mismatch_dir,
+            registry_host="ghcr.io",
+            repository="idsiaducki/sas-ram-mcp",
+            commit_sha=VALID_COMMIT_SHA,
+            actor=ACTOR,
+            token=FAKE_TOKEN,
+        )
+    assert not (mismatch_dir / "ghcr-published-image.txt").exists()
+    assert not (mismatch_dir / "ghcr-published-digest.txt").exists()
+
+
+def test_cross_job_archive_checksum_and_workflow_run_binding(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    build_dir = _prepare_build_dir(tmp_path)
+    valid_tar_sha = (build_dir / "image.tar.sha256").read_text(encoding="utf-8").strip().split()[0]
+
+    # 1. Missing or malformed cross-job checksum fails closed before login
+    for bad_expected in ("", "not-a-sha256", valid_tar_sha[:-1], valid_tar_sha.upper()):
+        with (
+            patch.object(_MOD.subprocess, "run") as mock_run,
+            pytest.raises(_MOD.PublishError, match="Cross-job archive checksum"),
+        ):
+            _MOD.publish_archive_to_ghcr(
+                build_dir=build_dir,
+                registry_host="ghcr.io",
+                repository="idsiaducki/sas-ram-mcp",
+                commit_sha=VALID_COMMIT_SHA,
+                actor=ACTOR,
+                token=FAKE_TOKEN,
+                expected_archive_sha256=bad_expected,
+            )
+        mock_run.assert_not_called()
+
+    # 2. Both image.tar and image.tar.sha256 replaced together still fails against job output
+    tampered_dir = _prepare_build_dir(tmp_path / "both_replaced")
+    tampered_bytes = b"attacker-replaced-archive-with-matching-bundle-shafile"
+    (tampered_dir / "image.tar").write_bytes(tampered_bytes)
+    tampered_sha = hashlib.sha256(tampered_bytes).hexdigest()
+    (tampered_dir / "image.tar.sha256").write_text(
+        f"{tampered_sha}  _build/image.tar\n", encoding="utf-8"
+    )
+    with (
+        patch.object(_MOD.subprocess, "run") as mock_run,
+        pytest.raises(_MOD.PublishError, match="Cross-job archive integrity failure"),
+    ):
+        _MOD.publish_archive_to_ghcr(
+            build_dir=tampered_dir,
+            registry_host="ghcr.io",
+            repository="idsiaducki/sas-ram-mcp",
+            commit_sha=VALID_COMMIT_SHA,
+            actor=ACTOR,
+            token=FAKE_TOKEN,
+            expected_archive_sha256=valid_tar_sha,
+        )
+    mock_run.assert_not_called()
+
+    # 3. Cross-job source commit or workflow run ID mismatch fails closed
+    with (
+        patch.object(_MOD.subprocess, "run") as mock_run,
+        pytest.raises(_MOD.PublishError, match="source commit mismatch"),
+    ):
+        _MOD.publish_archive_to_ghcr(
+            build_dir=build_dir,
+            registry_host="ghcr.io",
+            repository="idsiaducki/sas-ram-mcp",
+            commit_sha=VALID_COMMIT_SHA,
+            actor=ACTOR,
+            token=FAKE_TOKEN,
+            expected_archive_sha256=valid_tar_sha,
+            expected_commit_sha="0" * 40,
+        )
+    mock_run.assert_not_called()
+
+    with (
+        patch.object(_MOD.subprocess, "run") as mock_run,
+        pytest.raises(_MOD.PublishError, match="workflow run mismatch"),
+    ):
+        _MOD.publish_archive_to_ghcr(
+            build_dir=build_dir,
+            registry_host="ghcr.io",
+            repository="idsiaducki/sas-ram-mcp",
+            commit_sha=VALID_COMMIT_SHA,
+            actor=ACTOR,
+            token=FAKE_TOKEN,
+            expected_archive_sha256=valid_tar_sha,
+            expected_commit_sha=VALID_COMMIT_SHA,
+            workflow_run_id="999999",
+            expected_workflow_run_id="123456",
+        )
+    mock_run.assert_not_called()
+
+    # 4. main() requires EXPECTED_IMAGE_TAR_SHA256
+    monkeypatch.setenv("GITHUB_SHA", VALID_COMMIT_SHA)
+    monkeypatch.setenv("GITHUB_ACTOR", ACTOR)
+    monkeypatch.setenv("GITHUB_TOKEN", FAKE_TOKEN)
+    monkeypatch.delenv("EXPECTED_IMAGE_TAR_SHA256", raising=False)
+    assert _MOD.main() == 1

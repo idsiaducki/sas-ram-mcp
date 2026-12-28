@@ -1,0 +1,11 @@
+# Exact pinned CI/dev tool versions for reproducible GitHub Actions validation.
+# Runtime dependencies remain hash-pinned in requirements.lock (never modified here).
+bandit==1.8.3
+mypy==2.4.1
+packaging==26.4
+pip-audit==2.9.0
+pytest==9.2.0
+pytest-asyncio==1.5.0
+pyyaml==6.0.4
+respx==0.23.1
+ruff==0.17.6

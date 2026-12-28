@@ -1,0 +1,48 @@
+# Base deployment profile: resource-server (RFC 9728 + direct JWT verification).
+# For SAS Viya / SASLogon (recommended oauth-proxy profile), use deploy/kubernetes/overlays/oauth-proxy/.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sas-ram-mcp-config
+  labels:
+    app.kubernetes.io/name: sas-ram-mcp
+    app.kubernetes.io/component: mcp-server
+data:
+  SAS_RAM_BASE_URL: "https://<SAS_VIYA_HOST>/SASRetrievalAgentManager/api/v1"
+  SAS_RAM_VERIFY_SSL: "true"
+  SAS_RAM_REQUEST_TIMEOUT: "30"
+  SAS_RAM_QUERY_TIMEOUT: "120"
+  SAS_RAM_MCP_ENABLE_WRITE: "false"
+  SAS_RAM_MCP_ENABLE_DESTRUCTIVE: "false"
+  SAS_RAM_MCP_MAX_QUERY_CHARS: "16000"
+  SAS_RAM_MCP_MAX_CONCURRENT_QUERIES: "4"
+  # Optional upstream HTTP response body cap in bytes (default "1048576", range 65536..16777216):
+  # SAS_RAM_MCP_MAX_RESPONSE_BYTES: "1048576"
+  # Optional max characters per observability content field when include_content=true (default "2000", range 200..20000):
+  # SAS_RAM_MCP_MAX_FIELD_CHARS: "2000"
+  SAS_RAM_MCP_HOST: "0.0.0.0"
+  SAS_RAM_MCP_PORT: "8000"
+  SAS_RAM_MCP_HTTP_PATH: "/sas-ram-mcp"
+  # Static HTML browser landing page at fixed GET /ram-mcp (enabled by default;
+  # set "false" to opt out; requires pod restart to change; serves static metadata only,
+  # never SAS user data; MCP protocol endpoint remains configured by SAS_RAM_MCP_HTTP_PATH):
+  SAS_RAM_MCP_LANDING_PAGE_ENABLED: "true"
+  SAS_RAM_MCP_BASE_URL: "https://<SAS_VIYA_HOST>/sas-ram-mcp"
+  SAS_RAM_MCP_AUTH_MODE: "resource-server"
+  # Explicit client_id/azp allowlist (REQUIRED for hardened production after verifying client IDs;
+  # when unset, server runs in issuer-trust compatibility mode with a startup warning):
+  # SAS_RAM_MCP_ALLOWED_CLIENT_IDS: "<CLIENT_ID_1>,<CLIENT_ID_2>"
+  # Privacy-sensitive diagnostic opt-in: keep "false" in normal/production operation.
+  # Enable ("true") temporarily ONLY during bounded onboarding to observe verified (client_id, azp),
+  # then reset to "false" alongside SAS_RAM_MCP_ALLOWED_CLIENT_IDS.
+  SAS_RAM_MCP_LOG_CLIENT_IDENTITY: "false"
+  # Temporary upstream-401 troubleshooting opt-in (NOT general debug logging): keep "false" by default.
+  # Enable ("true") temporarily ONLY to capture one controlled upstream HTTP 401 attempt
+  # (strict safe allowlist only; zero tokens/identity/cookies/bodies), then reset to "false" immediately.
+  SAS_RAM_MCP_LOG_AUTH_DIAGNOSTICS: "false"
+  SAS_RAM_MCP_TOKEN_ISSUER: "<EXACT_OIDC_ISSUER_FROM_SASLOGON_DISCOVERY>"
+  SAS_RAM_MCP_JWKS_URI: "https://<SAS_VIYA_HOST>/SASLogon/token_keys"
+  SAS_RAM_MCP_ALLOW_RAW_BEARER: "false"
+  # Optional bounded DCR client registration TTL in seconds (oauth-proxy mode only;
+  # default "2592000" / 30 days, range 3600..31536000; ignored in resource-server and stdio modes):
+  # SAS_RAM_MCP_CLIENT_REGISTRATION_TTL_SECONDS: "2592000"

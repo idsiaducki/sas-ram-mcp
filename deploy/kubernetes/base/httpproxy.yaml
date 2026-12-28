@@ -1,0 +1,50 @@
+# Child Contour HTTPProxy template for the RECOMMENDED resource-server profile.
+#
+# IMPORTANT:
+# - This is a CHILD HTTPProxy with NO virtualhost and NO TLS section; the parent
+#   root HTTPProxy (e.g. sas-httpproxy-root) owns the FQDN and TLS certificate
+#   and includes 'sas-ram-mcp' without include conditions.
+# - In resource-server mode, MCPRAM exposes /sas-ram-mcp,
+#   /.well-known/oauth-protected-resource/sas-ram-mcp, and optional static browser
+#   landing page /ram-mcp (404 when SAS_RAM_MCP_LANDING_PAGE_ENABLED=false). No OAuth
+#   callback route and no shared root OAuth routes (or /mcp) are claimed.
+# - Health endpoints (/health/live, /health/ready) are intentionally NOT routed
+#   externally; Kubernetes probes reach them internally on container port 8000.
+# - Standard Contour HTTPProxy does not expose a per-route maxRequestBodySize
+#   field; enforce raw HTTP body-size limits (128 KiB recommended) and request
+#   rate limiting at the edge WAF / API gateway / reverse proxy layer
+#   (see docs/remote-deployment-runbook.md).
+apiVersion: projectcontour.io/v1
+kind: HTTPProxy
+metadata:
+  name: sas-ram-mcp
+  labels:
+    app.kubernetes.io/name: sas-ram-mcp
+    app.kubernetes.io/component: mcp-server
+spec:
+  ingressClassName: contour
+  routes:
+    # Streamable HTTP MCP endpoint (/sas-ram-mcp) with timeout suitable for long SAS RAM queries
+    - conditions:
+        - prefix: /sas-ram-mcp
+      timeoutPolicy:
+        response: 180s
+        idle: 300s
+      services:
+        - name: sas-ram-mcp
+          port: 8000
+    # RFC 9728 protected-resource metadata pointing directly to SASLogon
+    - conditions:
+        - prefix: /.well-known/oauth-protected-resource/sas-ram-mcp
+      services:
+        - name: sas-ram-mcp
+          port: 8000
+    # Static HTML browser landing page (enabled by default; returns 404 when SAS_RAM_MCP_LANDING_PAGE_ENABLED=false)
+    - conditions:
+        - prefix: /ram-mcp
+      timeoutPolicy:
+        response: 15s
+        idle: 30s
+      services:
+        - name: sas-ram-mcp
+          port: 8000

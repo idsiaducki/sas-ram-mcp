@@ -1,0 +1,241 @@
+"""Static security and architecture tests for GitHub Actions CI/CD workflows and Dockerfile."""
+
+from __future__ import annotations
+
+import re
+import tomllib
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release-ghcr.yml"
+DOCKERFILE = REPO_ROOT / "Dockerfile"
+GITLEAKS_CONFIG = REPO_ROOT / ".gitleaks.toml"
+
+PINNED_ACTION_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$")
+PINNED_IMAGE_DIGEST_RE = re.compile(r"^[^:\s]+:[^@\s]+@sha256:[0-9a-f]{64}$")
+SHA40_RE = re.compile(r"\b[0-9a-f]{40}\b")
+
+
+def _load_yaml(path: Path) -> dict[str, Any]:
+    assert path.is_file(), f"Missing workflow file: {path}"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert isinstance(data, dict)
+    return data
+
+
+def _workflow_triggers(wf: dict[str, Any]) -> dict[str, Any]:
+    # PyYAML 1.1 parses unquoted `on:` as boolean True
+    triggers = wf.get("on", wf.get(True))
+    assert isinstance(triggers, dict)
+    return triggers
+
+
+def _collect_uses(wf: dict[str, Any]) -> list[str]:
+    uses_list: list[str] = []
+    for job in wf.get("jobs", {}).values():
+        for step in job.get("steps", []):
+            if isinstance(step, dict) and "uses" in step:
+                uses_list.append(str(step["uses"]))
+    return uses_list
+
+
+def test_all_github_actions_pinned_by_full_40_char_sha() -> None:
+    for wf_path in (CI_WORKFLOW, RELEASE_WORKFLOW):
+        wf = _load_yaml(wf_path)
+        uses_list = _collect_uses(wf)
+        assert uses_list, f"No actions found in {wf_path.name}"
+        for ref in uses_list:
+            assert PINNED_ACTION_RE.fullmatch(ref), (
+                f"Unpinned GitHub Action in {wf_path.name}: {ref!r} (must use full 40-char SHA)"
+            )
+
+
+def test_ci_workflow_triggers_least_privilege_and_security_gates() -> None:
+    raw = CI_WORKFLOW.read_text(encoding="utf-8")
+    wf = _load_yaml(CI_WORKFLOW)
+    triggers = _workflow_triggers(wf)
+
+    assert "pull_request" in triggers
+    assert "push" in triggers
+    assert "workflow_dispatch" in triggers
+    assert "pull_request_target" not in triggers
+
+    assert wf["permissions"] == {"contents": "read"}
+    jobs = wf["jobs"]
+    assert set(jobs.keys()) == {"static-validation", "security", "tests", "container-security"}
+    for job_name, job in jobs.items():
+        assert job.get("permissions") == {"contents": "read"}, f"{job_name} must be read-only"
+
+    assert "packages: write" not in raw
+    assert "id-token: write" not in raw
+    assert "kubectl" not in raw
+    assert "--ignore-unfixed" not in raw
+    assert ":latest" not in raw
+    assert "gitleaks" in raw
+    assert "bandit" in raw
+    assert "pip-audit" in raw
+    assert "evaluate_container_vulnerabilities.py" in raw
+    assert "generate_provenance.sh" in raw
+    assert "cyclonedx" in raw
+    assert "CRITICAL,HIGH" in raw
+
+
+def test_release_workflow_manual_only_clearance_gated_and_same_artifact_promotion() -> None:
+    raw = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+    wf = _load_yaml(RELEASE_WORKFLOW)
+    triggers = _workflow_triggers(wf)
+
+    # Manual workflow_dispatch ONLY (never on push or pull_request)
+    assert list(triggers.keys()) == ["workflow_dispatch"]
+    inputs = triggers["workflow_dispatch"]["inputs"]
+    assert "release_tag" in inputs
+    assert "authorize_release" in inputs
+
+    # Zero default workflow permissions; strictly scoped per job
+    assert wf["permissions"] == {}
+
+    # Release concurrency serializes per ref without cancelling in-progress publication
+    conc = wf["concurrency"]
+    assert conc["group"] == "release-ghcr-${{ github.ref }}"
+    assert conc["cancel-in-progress"] is False
+
+    jobs = wf["jobs"]
+    assert set(jobs.keys()) == {"build-and-validate", "publish-ghcr", "attest-and-sign"}
+
+    build_job = jobs["build-and-validate"]
+    assert build_job["permissions"] == {"contents": "read"}
+    assert set(build_job["outputs"].keys()) == {
+        "image_tar_sha256",
+        "source_commit_sha",
+        "workflow_run_id",
+    }
+    build_script = "\n".join(str(s.get("run", "")) for s in build_job["steps"])
+    assert "PUBLISH-GHCR-RELEASE" in build_script
+    assert 'REF_TYPE}" != "tag"' in build_script
+    assert "evaluate_container_vulnerabilities.py" in build_script
+    assert "validate_vex_clearance.py" in build_script
+    assert "--mode public-release" in build_script
+    assert "sha256sum _build/image.tar > _build/image.tar.sha256" in build_script
+    assert "--config /repo/.gitleaks.toml" in build_script
+
+    pub_job = jobs["publish-ghcr"]
+    assert pub_job["needs"] == ["build-and-validate"]
+    assert pub_job["runs-on"] == "ubuntu-latest"
+    assert "container" not in pub_job
+    assert pub_job["environment"] == "ghcr-release"
+    assert pub_job["permissions"] == {"contents": "read", "packages": "write"}
+    pub_script = "\n".join(str(s.get("run", "")) for s in pub_job["steps"])
+    assert "podman run --rm --userns=keep-id" in pub_script
+    assert "publish_ghcr_release.py" in pub_script
+    assert "docker build" not in pub_script
+    assert "docker push" not in pub_script
+    assert "docker run" not in pub_script
+    pub_step = next(
+        s for s in pub_job["steps"] if "publish_ghcr_release.py" in str(s.get("run", ""))
+    )
+    assert (
+        pub_step["env"]["EXPECTED_IMAGE_TAR_SHA256"]
+        == "${{ needs.build-and-validate.outputs.image_tar_sha256 }}"
+    )
+    assert (
+        pub_step["env"]["EXPECTED_SOURCE_COMMIT_SHA"]
+        == "${{ needs.build-and-validate.outputs.source_commit_sha }}"
+    )
+    assert (
+        pub_step["env"]["EXPECTED_WORKFLOW_RUN_ID"]
+        == "${{ needs.build-and-validate.outputs.workflow_run_id }}"
+    )
+
+    sign_job = jobs["attest-and-sign"]
+    assert set(sign_job["needs"]) == {"build-and-validate", "publish-ghcr"}
+    assert sign_job["environment"] == "ghcr-release"
+    assert sign_job["permissions"] == {
+        "contents": "read",
+        "packages": "write",
+        "id-token": "write",
+        "attestations": "write",
+    }
+    sign_script = "\n".join(str(s.get("run", "")) for s in sign_job["steps"])
+    assert "_build/ghcr-published-digest.txt" in sign_script
+    assert "_build/ghcr-published-image.txt" in sign_script
+    assert "cosign" in raw.lower()
+    assert "attest-build-provenance" in raw
+
+    # Global safety invariants
+    assert "kubectl" not in raw
+    assert "--ignore-unfixed" not in raw
+    assert ":latest" not in raw
+    assert "tls-verify=false" not in raw.lower()
+    assert "secrets.GITHUB_TOKEN" in raw
+    assert not re.search(r"secrets\.(?:[A-Z0-9_]*PAT|GH_TOKEN|CR_PAT)\b", raw)
+
+
+def test_dockerfile_declares_oci_metadata_labels() -> None:
+    content = DOCKERFILE.read_text(encoding="utf-8")
+    assert "ARG SOURCE_COMMIT_SHA=unknown" in content
+    assert 'org.opencontainers.image.source="https://github.com/idsiaducki/sas-ram-mcp"' in content
+    assert "org.opencontainers.image.description=" in content
+    assert 'org.opencontainers.image.licenses="Apache-2.0"' in content
+    assert 'org.opencontainers.image.revision="${SOURCE_COMMIT_SHA}"' in content
+
+
+def test_all_workflow_container_tool_images_are_digest_pinned() -> None:
+    for wf_path in (CI_WORKFLOW, RELEASE_WORKFLOW):
+        wf = _load_yaml(wf_path)
+        env = wf.get("env", {})
+        image_keys = [k for k in env if k.endswith("_IMAGE")]
+        assert image_keys, f"No *_IMAGE variables in {wf_path.name}"
+        for key in image_keys:
+            val = str(env[key])
+            assert PINNED_IMAGE_DIGEST_RE.fullmatch(val), (
+                f"{wf_path.name} env.{key} must be pinned by @sha256 digest, got {val!r}"
+            )
+
+
+def test_gitleaks_config_is_narrowly_scoped_and_free_of_commit_shas() -> None:
+    assert not (REPO_ROOT / ".gitleaksignore").exists()
+    assert GITLEAKS_CONFIG.is_file()
+    raw = GITLEAKS_CONFIG.read_text(encoding="utf-8")
+    assert not SHA40_RE.search(raw), "Stale 40-char commit SHA found in .gitleaks.toml"
+
+    cfg = tomllib.loads(raw)
+    assert cfg["extend"]["useDefault"] is True
+    allowlists = cfg["allowlists"]
+    assert len(allowlists) == 2
+
+    def _is_allowlisted(path: str, secret_value: str) -> bool:
+        for rule in allowlists:
+            assert rule["condition"] == "AND"
+            for p in rule["paths"]:
+                assert p.startswith("^tests/unit/test_") and p.endswith(r"\.py$")
+            path_match = any(re.search(p, path) for p in rule["paths"])
+            regex_match = any(re.search(rx, secret_value) for rx in rule["regexes"])
+            if path_match and regex_match:
+                return True
+        return False
+
+    # Approved synthetic fixtures are allowlisted only on their exact test files
+    assert _is_allowlisted("tests/unit/test_milestone_2d_sources.py", "upstream-user-a-token-2d")
+    assert _is_allowlisted(
+        "tests/unit/test_oauth_proxy_persistence.py",
+        "unit-test-only-signing-a-" + ("a" * 32),
+    )
+
+    # Real secret-like values are NOT allowlisted even in those files or elsewhere
+    synthetic_pat_shape = "ghp_" + "Example" + "Token" + ("9" * 26)
+    assert not _is_allowlisted("tests/unit/test_milestone_2d_sources.py", synthetic_pat_shape)
+    assert not _is_allowlisted("src/sas_ram_mcp/auth.py", "upstream-user-a-token-2d")
+    assert not _is_allowlisted("tests/unit/test_security.py", "upstream-user-a-token-2d")
+
+
+def test_notice_and_ci_requirements_present() -> None:
+    notice = (REPO_ROOT / "NOTICE").read_text(encoding="utf-8")
+    assert "Copyright 2026 Igor Dsiaducki" in notice
+    assert "Apache License, Version 2.0" in notice
+    req_ci = (REPO_ROOT / "requirements-ci.txt").read_text(encoding="utf-8")
+    for pkg in ("ruff==", "mypy==", "pytest==", "bandit==", "pip-audit=="):
+        assert pkg in req_ci

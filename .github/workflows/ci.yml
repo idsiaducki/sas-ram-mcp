@@ -1,0 +1,220 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.12"
+  GITLEAKS_IMAGE: "zricethezav/gitleaks:v8.24.2@sha256:b5918eb91b8d2473cec722f066abb4352e4ffdc4ec9f4283ec143aba9ec9ebc4"
+  TRIVY_IMAGE: "aquasec/trivy:0.60.0@sha256:91c3a842834563a6860dbaec5af7c1949df5caf988f9632ef5cbb0a5cd59d8f8"
+  BANDIT_VERSION: "1.8.3"
+  PIP_AUDIT_VERSION: "2.9.0"
+  RUFF_VERSION: "0.17.6"
+  MYPY_VERSION: "2.4.1"
+  PYTEST_VERSION: "9.2.0"
+  PYTEST_ASYNCIO_VERSION: "1.5.0"
+  PYYAML_VERSION: "6.0.4"
+  RESPX_VERSION: "0.23.1"
+  PACKAGING_VERSION: "26.4"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PIP_NO_CACHE_DIR: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  static-validation:
+    name: Static validation
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Validate shell scripts and base-image digest pinning
+        run: |
+          bash -n scripts/ci/*.sh
+          ./scripts/ci/verify_base_digest.sh Dockerfile
+
+      - name: Validate Python syntax, lockfile, lint, format, and typing
+        run: |
+          python -m venv /tmp/validate-venv
+          /tmp/validate-venv/bin/pip install --require-hashes --no-deps -r requirements.lock
+          /tmp/validate-venv/bin/pip install --no-deps .
+          /tmp/validate-venv/bin/pip check
+          /tmp/validate-venv/bin/pip install "packaging==${PACKAGING_VERSION}" "ruff==${RUFF_VERSION}" "mypy==${MYPY_VERSION}" "pyyaml==${PYYAML_VERSION}"
+          PATH="/tmp/validate-venv/bin:${PATH}" ./scripts/ci/verify_lockfile.sh requirements.lock --validate
+          /tmp/validate-venv/bin/python -m compileall -q src scripts tests
+          /tmp/validate-venv/bin/ruff check .
+          /tmp/validate-venv/bin/ruff format --check .
+          /tmp/validate-venv/bin/mypy src
+          rm -rf /tmp/validate-venv
+
+  security:
+    name: Security scans
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository with full history for secret scanning
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Gitleaks secret scan
+        run: |
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/repo:ro" \
+            "${GITLEAKS_IMAGE}" \
+            detect --source /repo --config /repo/.gitleaks.toml --verbose --redact
+
+      - name: Bandit SAST and Ruff security rules
+        run: |
+          python -m venv /tmp/sast-venv
+          /tmp/sast-venv/bin/pip install "bandit==${BANDIT_VERSION}" "ruff==${RUFF_VERSION}"
+          /tmp/sast-venv/bin/bandit -r src -ll -ii
+          # S105/S106 token_type="Bearer" false positives are intentionally triaged
+          /tmp/sast-venv/bin/ruff check --select S --ignore S105,S106 src/
+          rm -rf /tmp/sast-venv
+
+      - name: Dependency audit and lockfile integrity
+        run: |
+          python -m venv /tmp/audit-venv
+          /tmp/audit-venv/bin/pip install --require-hashes --no-deps -r requirements.lock
+          /tmp/audit-venv/bin/pip check
+          rm -rf /tmp/audit-venv
+          python -m venv /tmp/pip-audit-venv
+          /tmp/pip-audit-venv/bin/pip install "pip-audit==${PIP_AUDIT_VERSION}"
+          /tmp/pip-audit-venv/bin/pip-audit -r requirements.lock --strict --progress-spinner off
+          rm -rf /tmp/pip-audit-venv
+
+  tests:
+    name: Test suite (Python 3.12)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Run full pytest suite with isolated HOME
+        run: |
+          export HOME="$(mktemp -d)"
+          unset SAS_RAM_ACCESS_TOKEN SAS_RAM_BASE_URL SAS_RAM_MCP_JWT_SIGNING_KEY || true
+          python -m venv /tmp/test-venv
+          /tmp/test-venv/bin/pip install --require-hashes --no-deps -r requirements.lock
+          /tmp/test-venv/bin/pip install --no-deps .
+          /tmp/test-venv/bin/pip install "pytest==${PYTEST_VERSION}" "pytest-asyncio==${PYTEST_ASYNCIO_VERSION}" "pyyaml==${PYYAML_VERSION}" "respx==${RESPX_VERSION}"
+          # Optional OpenAPI spec contract tests skip gracefully when local spec YAML is not bootstrapped
+          /tmp/test-venv/bin/pytest -v
+          rm -rf "${HOME}" /tmp/test-venv
+
+  container-security:
+    name: Container build, SBOM, Trivy scan, and CVE policy
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Build container image archive once (no publish)
+        run: |
+          mkdir -p _build
+          docker buildx build \
+            --build-arg "SOURCE_COMMIT_SHA=${GITHUB_SHA}" \
+            --tag "sas-ram-mcp:sha-${GITHUB_SHA}" \
+            --output "type=docker,dest=_build/image.tar" \
+            .
+          sha256sum _build/image.tar > _build/image.tar.sha256
+
+      - name: Generate CycloneDX SBOM from exact archive
+        run: |
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/work" \
+            "${TRIVY_IMAGE}" \
+            image --input /work/_build/image.tar \
+            --format cyclonedx \
+            --output /work/_build/sbom-image.cdx.json \
+            --no-progress
+          sha256sum _build/sbom-image.cdx.json > _build/sbom-image.cdx.json.sha256
+
+      - name: Run unfiltered Trivy CRITICAL,HIGH scan
+        run: |
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/work" \
+            "${TRIVY_IMAGE}" \
+            image --input /work/_build/image.tar \
+            --scanners vuln \
+            --severity CRITICAL,HIGH \
+            --format json \
+            --output /work/_build/trivy-image.json \
+            --no-progress
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/work" \
+            "${TRIVY_IMAGE}" \
+            image --input /work/_build/image.tar \
+            --scanners vuln \
+            --severity CRITICAL,HIGH \
+            --no-progress
+
+      - name: Evaluate fail-closed container vulnerability policy
+        run: |
+          python3 scripts/ci/evaluate_container_vulnerabilities.py \
+            _build/trivy-image.json \
+            security/container-vulnerability-policy.json
+
+      - name: Generate provenance metadata
+        run: |
+          export IMAGE_REF="sas-ram-mcp:sha-${GITHUB_SHA}"
+          export IMAGE_DIGEST="sha256:$(awk '{print $1}' _build/image.tar.sha256)"
+          export CI_COMMIT_SHA="${GITHUB_SHA}"
+          export SBOM_SHA256="$(awk '{print $1}' _build/sbom-image.cdx.json.sha256)"
+          export CI_RUNNER_DESCRIPTION="github-actions:${GITHUB_RUN_ID}"
+          ./scripts/ci/generate_provenance.sh _build/provenance.json
+
+      - name: Upload SBOM, Trivy scan, and provenance artifacts
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v4
+        with:
+          name: container-security-artifacts
+          retention-days: 7
+          path: |
+            _build/image.tar.sha256
+            _build/sbom-image.cdx.json
+            _build/sbom-image.cdx.json.sha256
+            _build/trivy-image.json
+            _build/provenance.json

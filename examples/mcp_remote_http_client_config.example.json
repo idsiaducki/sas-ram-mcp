@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "sas-ram-remote": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote@0.17.1", "https://<viya-host>/sas-ram-mcp"]
+    }
+  }
+}

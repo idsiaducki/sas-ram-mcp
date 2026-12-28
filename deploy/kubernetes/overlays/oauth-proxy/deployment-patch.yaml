@@ -1,0 +1,27 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sas-ram-mcp
+spec:
+  template:
+    spec:
+      securityContext:
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+      containers:
+        - name: sas-ram-mcp
+          env:
+            - name: SAS_RAM_MCP_JWT_SIGNING_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: sas-ram-mcp-secrets
+                  key: SAS_RAM_MCP_JWT_SIGNING_KEY
+            - name: FASTMCP_HOME
+              value: "/var/lib/sas-ram-mcp"
+          volumeMounts:
+            - name: oauth-state
+              mountPath: /var/lib/sas-ram-mcp
+      volumes:
+        - name: oauth-state
+          persistentVolumeClaim:
+            claimName: sas-ram-mcp-oauth-state

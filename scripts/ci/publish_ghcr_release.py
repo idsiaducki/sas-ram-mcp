@@ -1,0 +1,415 @@
+#!/usr/bin/env python3
+"""Promote an already-built, security-verified OCI tarball (_build/image.tar) to GHCR.
+
+Uses rootless ``skopeo`` (no Docker daemon, no privileged mode, TLS verification enforced):
+1. Validates the destination strictly against the approved GHCR registry and repository
+   (``ghcr.io/idsiaducki/sas-ram-mcp``), full 40-char lowercase ``GITHUB_SHA``, and
+   optional semver release tag ``vX.Y.Z`` (never ``:latest``).
+2. Validates that all required pipeline build/security artifacts exist in ``_build/`` and
+   that ``_build/image.tar`` matches ``_build/image.tar.sha256`` (same-artifact integrity).
+3. Authenticates via ``skopeo login --password-stdin`` using short-lived ``GITHUB_TOKEN``
+   and ``GITHUB_ACTOR`` into a temporary ``0600`` authfile inside a ``0700`` directory
+   with best-effort zeroing and guaranteed cleanup in ``finally``.
+4. Copies ``docker-archive:_build/image.tar`` to
+   ``ghcr.io/idsiaducki/sas-ram-mcp:sha-<GITHUB_SHA>`` (and optional semver tag) without
+   rebuilding.
+5. Verifies the remote OCI manifest digest via ``skopeo inspect`` against the OCI manifest
+   digest produced by ``skopeo copy --digestfile`` (never compares the raw ``image.tar``
+   file SHA-256 against the OCI manifest digest).
+6. Writes the verified immutable image reference to ``_build/ghcr-published-image.txt``
+   and the remote OCI manifest digest to ``_build/ghcr-published-digest.txt``.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+APPROVED_GHCR_REGISTRY = "ghcr.io"
+APPROVED_GHCR_REPOSITORY = "idsiaducki/sas-ram-mcp"
+
+DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
+SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+SEMVER_TAG_RE = re.compile(r"^v\d+\.\d+\.\d+$")
+CONTROL_CHAR_RE = re.compile(r"[\r\n\x00]")
+AUTH_HEADER_RE = re.compile(
+    r"(?i)(authorization\s*[:=]\s*\S+(?:\s+\S+)?|bearer\s+\S+|basic\s+\S+|"
+    r"password\s*[:=]\s*\S+|token\s*[:=]\s*\S+)"
+)
+
+MAX_ERROR_CHARS = 512
+
+REQUIRED_BUILD_ARTIFACTS: tuple[str, ...] = (
+    "image.tar",
+    "image.tar.sha256",
+    "sbom-image.cdx.json",
+    "sbom-image.cdx.json.sha256",
+    "trivy-image.json",
+    "provenance.json",
+)
+
+
+class PublishError(RuntimeError):
+    """Raised when GHCR publication, archive verification, or digest check fails."""
+
+
+def _build_sensitive_values(username: str, token: str) -> tuple[str, ...]:
+    """Collect raw and encoded credential representations for output redaction."""
+    candidates: list[str] = []
+    if token:
+        candidates.append(token)
+        candidates.append(base64.b64encode(token.encode()).decode("ascii"))
+        if username:
+            candidates.append(base64.b64encode(f"{username}:{token}".encode()).decode("ascii"))
+    return tuple(sorted({c for c in candidates if c}, key=len, reverse=True))
+
+
+def redact_sensitive(text: str, *, sensitive_values: tuple[str, ...] = ()) -> str:
+    """Scrub tokens, auth headers, and newlines from diagnostic text."""
+    scrubbed = " ".join(text.splitlines()).strip()
+    for secret in sensitive_values:
+        if secret and secret in scrubbed:
+            scrubbed = scrubbed.replace(secret, "[REDACTED]")
+    scrubbed = AUTH_HEADER_RE.sub("[REDACTED]", scrubbed)
+    if len(scrubbed) > MAX_ERROR_CHARS:
+        scrubbed = scrubbed[:MAX_ERROR_CHARS] + "... [truncated]"
+    return scrubbed
+
+
+def validate_ghcr_destination(registry: str, repository: str) -> tuple[str, str]:
+    """Validate that registry and repository exactly match the approved GHCR target."""
+    if not registry or registry != APPROVED_GHCR_REGISTRY:
+        raise PublishError(
+            f"Unapproved or invalid GHCR registry host: {registry!r}. "
+            f"Expected {APPROVED_GHCR_REGISTRY!r}."
+        )
+    if not repository or ":latest" in repository.lower() or repository != APPROVED_GHCR_REPOSITORY:
+        raise PublishError(
+            f"Unapproved or invalid GHCR repository: {repository!r}. "
+            f"Expected {APPROVED_GHCR_REPOSITORY!r}."
+        )
+    return registry, repository
+
+
+def validate_commit_sha(commit_sha: str) -> str:
+    """Validate that GITHUB_SHA is a full 40-character lowercase hexadecimal SHA."""
+    if not commit_sha or not SHA40_RE.fullmatch(commit_sha):
+        raise PublishError(f"Invalid commit SHA (expected 40 lowercase hex chars): {commit_sha!r}.")
+    return commit_sha
+
+
+def validate_release_tag(release_tag: str | None) -> str | None:
+    """Validate optional semver tag vX.Y.Z; reject :latest or non-semver tags."""
+    if release_tag is None or not release_tag.strip():
+        return None
+    cleaned = release_tag.strip()
+    if cleaned.lower() == "latest" or not SEMVER_TAG_RE.fullmatch(cleaned):
+        raise PublishError(
+            f"Invalid release tag {cleaned!r}. Expected semantic version tag 'vX.Y.Z'."
+        )
+    return cleaned
+
+
+def validate_credentials(actor: str | None, token: str | None) -> tuple[str, str]:
+    """Validate required GitHub Actions GHCR credentials without echoing token values."""
+    if not actor or not actor.strip():
+        raise PublishError("Missing required GHCR credential: GITHUB_ACTOR.")
+    if not token or not token.strip():
+        raise PublishError("Missing required GHCR credential: GITHUB_TOKEN.")
+    if CONTROL_CHAR_RE.search(actor):
+        raise PublishError("Invalid GITHUB_ACTOR: control characters are not permitted.")
+    if CONTROL_CHAR_RE.search(token):
+        raise PublishError("Invalid GITHUB_TOKEN: control characters are not permitted.")
+    return actor.strip(), token
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65_536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def validate_build_artifacts(
+    build_dir: Path,
+    *,
+    expected_archive_sha256: str | None = None,
+) -> str:
+    """Ensure all required pre-validated artifacts exist and image.tar matches checksums."""
+    for artifact_name in REQUIRED_BUILD_ARTIFACTS:
+        artifact_path = build_dir / artifact_name
+        if not artifact_path.is_file() or artifact_path.stat().st_size == 0:
+            raise PublishError(
+                f"Required verified build/security artifact missing or empty: {artifact_path}"
+            )
+
+    expected_parts = (build_dir / "image.tar.sha256").read_text(encoding="utf-8").strip().split()
+    if not expected_parts or not SHA256_HEX_RE.fullmatch(expected_parts[0]):
+        raise PublishError("image.tar.sha256 is empty or malformed.")
+    actual_tar_sha = _sha256_file(build_dir / "image.tar")
+    if actual_tar_sha != expected_parts[0]:
+        raise PublishError(
+            "Archive integrity failure: _build/image.tar SHA-256 does not match image.tar.sha256."
+        )
+
+    if expected_archive_sha256 is not None:
+        cleaned_expected = expected_archive_sha256.strip()
+        if not cleaned_expected or not SHA256_HEX_RE.fullmatch(cleaned_expected):
+            raise PublishError(
+                "Cross-job archive checksum is missing or malformed "
+                "(expected 64 lowercase hex characters)."
+            )
+        if actual_tar_sha != cleaned_expected:
+            raise PublishError(
+                "Cross-job archive integrity failure: _build/image.tar SHA-256 does not match "
+                "the independently transferred build-and-validate job output checksum."
+            )
+    return actual_tar_sha
+
+
+def validate_workflow_binding(
+    *,
+    commit_sha: str,
+    expected_commit_sha: str | None = None,
+    workflow_run_id: str | None = None,
+    expected_workflow_run_id: str | None = None,
+) -> None:
+    """Verify the publication job is bound to the exact same commit and workflow run."""
+    if expected_commit_sha is not None:
+        cleaned_commit = expected_commit_sha.strip()
+        if not cleaned_commit or cleaned_commit != commit_sha:
+            raise PublishError(
+                "Cross-job source commit mismatch: publication commit does not match "
+                "build-and-validate source commit."
+            )
+    if expected_workflow_run_id is not None:
+        cleaned_expected_run = expected_workflow_run_id.strip()
+        cleaned_current_run = (workflow_run_id or "").strip()
+        if not cleaned_expected_run or not cleaned_current_run:
+            raise PublishError("Missing workflow run ID for same-workflow-run binding.")
+        if cleaned_current_run != cleaned_expected_run:
+            raise PublishError(
+                "Cross-job workflow run mismatch: publication run ID does not match "
+                "build-and-validate run ID."
+            )
+
+
+def _create_restrictive_auth_dir() -> tuple[Path, Path]:
+    """Create a 0700 temporary directory and pre-initialize a 0600 auth.json file."""
+    tmpdir = Path(tempfile.mkdtemp(prefix="ghcr-auth-"))
+    os.chmod(tmpdir, 0o700)
+    authfile = tmpdir / "auth.json"
+    fd = os.open(authfile, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        os.write(fd, b'{"auths":{}}\n')
+    finally:
+        os.close(fd)
+    os.chmod(authfile, 0o600)
+    return tmpdir, authfile
+
+
+def _cleanup_auth_dir(tmpdir: Path, authfile: Path) -> None:
+    """Best-effort scrub and guaranteed removal of temporary credentials directory."""
+    try:
+        if authfile.is_file():
+            try:
+                size = authfile.stat().st_size
+                with authfile.open("r+b") as handle:
+                    handle.write(b"\x00" * max(size, 64))
+                    handle.flush()
+            except OSError:
+                pass
+            authfile.unlink(missing_ok=True)
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def publish_archive_to_ghcr(
+    *,
+    build_dir: Path,
+    registry_host: str,
+    repository: str,
+    commit_sha: str,
+    actor: str | None,
+    token: str | None,
+    release_tag: str | None = None,
+    expected_archive_sha256: str | None = None,
+    expected_commit_sha: str | None = None,
+    workflow_run_id: str | None = None,
+    expected_workflow_run_id: str | None = None,
+) -> str:
+    """Publish verified ``_build/image.tar`` to GHCR and return immutable ``@sha256:...`` ref."""
+    validated_registry, validated_repo = validate_ghcr_destination(registry_host, repository)
+    validated_sha = validate_commit_sha(commit_sha)
+    validated_tag = validate_release_tag(release_tag)
+    validated_actor, validated_token = validate_credentials(actor, token)
+    validate_workflow_binding(
+        commit_sha=validated_sha,
+        expected_commit_sha=expected_commit_sha,
+        workflow_run_id=workflow_run_id,
+        expected_workflow_run_id=expected_workflow_run_id,
+    )
+    validate_build_artifacts(build_dir, expected_archive_sha256=expected_archive_sha256)
+
+    primary_tag = f"sha-{validated_sha}"
+    tags_to_publish = [primary_tag]
+    if validated_tag is not None:
+        tags_to_publish.append(validated_tag)
+
+    secrets = _build_sensitive_values(validated_actor, validated_token)
+    tmpdir, authfile = _create_restrictive_auth_dir()
+    remote_manifest_digest = ""
+    try:
+        login_res = subprocess.run(
+            [
+                "skopeo",
+                "login",
+                "--authfile",
+                str(authfile),
+                "--username",
+                validated_actor,
+                "--password-stdin",
+                validated_registry,
+            ],
+            input=validated_token,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if authfile.is_file():
+            os.chmod(authfile, 0o600)
+        if login_res.returncode != 0:
+            detail = redact_sensitive(login_res.stderr, sensitive_values=secrets)
+            suffix = f": {detail}" if detail else "."
+            raise PublishError(f"skopeo login to GHCR failed{suffix}")
+
+        expected_manifest_digest: str | None = None
+        for idx, tag in enumerate(tags_to_publish):
+            target_ref = f"{validated_registry}/{validated_repo}:{tag}"
+            tmp_digest_file = tmpdir / f"copied-digest-{idx}.txt"
+            copy_res = subprocess.run(
+                [
+                    "skopeo",
+                    "copy",
+                    "--authfile",
+                    str(authfile),
+                    "--digestfile",
+                    str(tmp_digest_file),
+                    f"docker-archive:{build_dir / 'image.tar'}",
+                    f"docker://{target_ref}",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if copy_res.returncode != 0:
+                detail = redact_sensitive(copy_res.stderr, sensitive_values=secrets)
+                suffix = f": {detail}" if detail else "."
+                raise PublishError(f"skopeo copy to GHCR failed{suffix}")
+
+            if not tmp_digest_file.is_file():
+                raise PublishError("skopeo copy did not produce a manifest digest file.")
+            copied_digest = tmp_digest_file.read_text(encoding="utf-8").strip()
+            if not DIGEST_RE.fullmatch(copied_digest):
+                raise PublishError(
+                    f"skopeo copy produced an invalid OCI manifest digest: {copied_digest!r}."
+                )
+
+            inspect_res = subprocess.run(
+                [
+                    "skopeo",
+                    "inspect",
+                    "--authfile",
+                    str(authfile),
+                    "--format",
+                    "{{.Digest}}",
+                    f"docker://{target_ref}",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if inspect_res.returncode != 0:
+                detail = redact_sensitive(inspect_res.stderr, sensitive_values=secrets)
+                suffix = f": {detail}" if detail else "."
+                raise PublishError(f"skopeo inspect remote digest verification failed{suffix}")
+
+            inspected_digest = inspect_res.stdout.strip()
+            if not DIGEST_RE.fullmatch(inspected_digest) or copied_digest != inspected_digest:
+                raise PublishError(
+                    "Published OCI manifest digest mismatch "
+                    f"(copied={copied_digest!r}, remote={inspected_digest!r})."
+                )
+            if expected_manifest_digest is None:
+                expected_manifest_digest = inspected_digest
+            elif inspected_digest != expected_manifest_digest:
+                raise PublishError(
+                    "Published tag digest mismatch across promoted tags "
+                    f"({expected_manifest_digest!r} != {inspected_digest!r})."
+                )
+            remote_manifest_digest = inspected_digest
+    finally:
+        _cleanup_auth_dir(tmpdir, authfile)
+
+    immutable_ref = f"{validated_registry}/{validated_repo}@{remote_manifest_digest}"
+    (build_dir / "ghcr-published-digest.txt").write_text(
+        f"{remote_manifest_digest}\n",
+        encoding="utf-8",
+    )
+    (build_dir / "ghcr-published-image.txt").write_text(
+        f"{immutable_ref}\n",
+        encoding="utf-8",
+    )
+    return immutable_ref
+
+
+def main() -> int:
+    try:
+        registry_host = os.environ.get("GHCR_REGISTRY", APPROVED_GHCR_REGISTRY).strip()
+        repository = os.environ.get("GHCR_REPOSITORY", APPROVED_GHCR_REPOSITORY).strip()
+        commit_sha = os.environ.get("GITHUB_SHA", "").strip()
+        release_tag = os.environ.get("RELEASE_TAG")
+        actor = os.environ.get("GITHUB_ACTOR")
+        token = os.environ.get("GITHUB_TOKEN")
+        expected_archive_sha256 = os.environ.get("EXPECTED_IMAGE_TAR_SHA256")
+        expected_commit_sha = os.environ.get("EXPECTED_SOURCE_COMMIT_SHA")
+        workflow_run_id = os.environ.get("GITHUB_RUN_ID")
+        expected_workflow_run_id = os.environ.get("EXPECTED_WORKFLOW_RUN_ID")
+        if not commit_sha:
+            raise PublishError("Missing required GHCR publication variable: GITHUB_SHA.")
+        if expected_archive_sha256 is None:
+            raise PublishError(
+                "Missing required cross-job archive checksum: EXPECTED_IMAGE_TAR_SHA256."
+            )
+        immutable_ref = publish_archive_to_ghcr(
+            build_dir=Path("_build"),
+            registry_host=registry_host,
+            repository=repository,
+            commit_sha=commit_sha,
+            actor=actor,
+            token=token,
+            release_tag=release_tag,
+            expected_archive_sha256=expected_archive_sha256,
+            expected_commit_sha=expected_commit_sha,
+            workflow_run_id=workflow_run_id,
+            expected_workflow_run_id=expected_workflow_run_id,
+        )
+    except PublishError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+    print(f"OK: Published verified GHCR release {immutable_ref}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

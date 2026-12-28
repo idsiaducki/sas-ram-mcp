@@ -1,0 +1,124 @@
+# Path-scoped child Contour HTTPProxy routes for stock FastMCP OAuthProxy under /sas-ram-mcp.
+#
+# IMPORTANT:
+# - Preserves the exact public MCP endpoint at /sas-ram-mcp (no rewrite on /sas-ram-mcp or
+#   /.well-known/oauth-protected-resource/sas-ram-mcp).
+# - Uses Contour pathRewritePolicy for the 6 OAuth/metadata routes so stock FastMCP 4.2.6
+#   OAuthProxy serves them at its native internal paths (/authorize, /token, /register,
+#   /consent, /auth/callback, /.well-known/oauth-authorization-server) while advertising
+#   public URLs strictly under https://<SAS_VIYA_HOST>/sas-ram-mcp.
+# - Claims ZERO shared root routes owned by an existing generic MCP server
+#   (/mcp, /.well-known/oauth-protected-resource/mcp, /.well-known/oauth-authorization-server,
+#   /.well-known/openid-configuration, /authorize, /token, /register, /consent, /auth/callback).
+# - Under Contour/Envoy longest-prefix precedence, /.well-known/oauth-authorization-server/sas-ram-mcp
+#   wins over a sibling /.well-known/oauth-authorization-server prefix without duplicate-route conflicts.
+# - Health endpoints (/health/live, /health/ready) remain internal-only (not routed externally).
+apiVersion: projectcontour.io/v1
+kind: HTTPProxy
+metadata:
+  name: sas-ram-mcp
+spec:
+  routes:
+    # OAuth 2.1 / DCR / Consent / SASLogon Callback endpoints rewritten to stock OAuthProxy internal routes
+    - conditions:
+        - prefix: /sas-ram-mcp/authorize
+      pathRewritePolicy:
+        replacePrefix:
+          - prefix: /sas-ram-mcp/authorize
+            replacement: /authorize
+      timeoutPolicy:
+        response: 30s
+        idle: 60s
+      services:
+        - name: sas-ram-mcp
+          port: 8000
+    - conditions:
+        - prefix: /sas-ram-mcp/token
+      pathRewritePolicy:
+        replacePrefix:
+          - prefix: /sas-ram-mcp/token
+            replacement: /token
+      timeoutPolicy:
+        response: 30s
+        idle: 60s
+      services:
+        - name: sas-ram-mcp
+          port: 8000
+    - conditions:
+        - prefix: /sas-ram-mcp/register
+      pathRewritePolicy:
+        replacePrefix:
+          - prefix: /sas-ram-mcp/register
+            replacement: /register
+      timeoutPolicy:
+        response: 30s
+        idle: 60s
+      services:
+        - name: sas-ram-mcp
+          port: 8000
+    - conditions:
+        - prefix: /sas-ram-mcp/consent
+      pathRewritePolicy:
+        replacePrefix:
+          - prefix: /sas-ram-mcp/consent
+            replacement: /consent
+      timeoutPolicy:
+        response: 30s
+        idle: 60s
+      services:
+        - name: sas-ram-mcp
+          port: 8000
+    - conditions:
+        - prefix: /sas-ram-mcp/auth/callback
+      pathRewritePolicy:
+        replacePrefix:
+          - prefix: /sas-ram-mcp/auth/callback
+            replacement: /auth/callback
+      timeoutPolicy:
+        response: 30s
+        idle: 60s
+      services:
+        - name: sas-ram-mcp
+          port: 8000
+    # Streamable HTTP MCP endpoint (/sas-ram-mcp) — no rewrite; infinity response supports SSE streams
+    # while idle: 240s stays aligned with AKS Standard Load Balancer's 4-minute TCP idle limit
+    # and application-level SAS_RAM_QUERY_TIMEOUT=120s bounds POST /query.
+    - conditions:
+        - prefix: /sas-ram-mcp
+      timeoutPolicy:
+        response: infinity
+        idle: 240s
+      services:
+        - name: sas-ram-mcp
+          port: 8000
+    # RFC 9728 protected-resource metadata — no rewrite; advertises authorization_servers=[https://<host>/sas-ram-mcp]
+    - conditions:
+        - prefix: /.well-known/oauth-protected-resource/sas-ram-mcp
+      timeoutPolicy:
+        response: 15s
+        idle: 30s
+      services:
+        - name: sas-ram-mcp
+          port: 8000
+    # RFC 8414 path-inserted authorization-server metadata rewritten to stock OAuthProxy metadata route
+    - conditions:
+        - prefix: /.well-known/oauth-authorization-server/sas-ram-mcp
+      pathRewritePolicy:
+        replacePrefix:
+          - prefix: /.well-known/oauth-authorization-server/sas-ram-mcp
+            replacement: /.well-known/oauth-authorization-server
+      timeoutPolicy:
+        response: 15s
+        idle: 30s
+      services:
+        - name: sas-ram-mcp
+          port: 8000
+    # Static HTML browser landing page — no rewrite (enabled by default; returns 404 when SAS_RAM_MCP_LANDING_PAGE_ENABLED=false)
+    - conditions:
+        - prefix: /ram-mcp
+      timeoutPolicy:
+        response: 15s
+        idle: 30s
+      services:
+        - name: sas-ram-mcp
+          port: 8000

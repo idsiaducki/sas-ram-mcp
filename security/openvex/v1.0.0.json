@@ -1,0 +1,443 @@
+{
+  "@context": "https://openvex.dev/ns/v0.2.0",
+  "@id": "urn:sas-ram-mcp:openvex:v1.0.0:1",
+  "author": "SAS RAM MCP Maintainers",
+  "role": "project maintainer",
+  "timestamp": "2026-12-02T00:00:00Z",
+  "last_updated": "2026-12-02T00:00:00Z",
+  "version": 1,
+  "statements": [
+    {
+      "vulnerability": {
+        "name": "CVE-2025-69720",
+        "@id": "https://security-tracker.debian.org/tracker/CVE-2025-69720"
+      },
+      "timestamp": "2026-12-02T00:00:00Z",
+      "products": [
+        {
+          "@id": "urn:sas-ram-mcp:oci-config:sha256:dc1489e6ebb67dc75c308abd341940fac3561b37f63cdfe6139cfc2b9e86f465",
+          "hashes": {
+            "sha-256": "a0e894f4bb79e3eba47ff323326d77da792f9c96a1405cac6998055f8d823196"
+          },
+          "subcomponents": [
+            {
+              "@id": "pkg:deb/debian/libncursesw6@6.5%2B20250216-2?arch=amd64&distro=debian-13.8"
+            },
+            {
+              "@id": "pkg:deb/debian/libtinfo6@6.5%2B20250216-2?arch=amd64&distro=debian-13.8"
+            },
+            {
+              "@id": "pkg:deb/debian/ncurses-base@6.5%2B20250216-2?arch=all&distro=debian-13.8"
+            },
+            {
+              "@id": "pkg:deb/debian/ncurses-bin@6.5%2B20250216-2?arch=amd64&distro=debian-13.8"
+            }
+          ]
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "The vulnerable infocmp CLI executable (progs/infocmp.c analyze_string) in ncurses is never invoked by sas-ram-mcp, which runs as a non-interactive server with no caller control over TERM or TERMINFO.",
+      "status_notes": "Debian source package ncurses (6.5+20250216-2); verified open/no-fix (nodsa: Minor issue) in Debian trixie on 2026-12-02. Product hash sha-256 records CI image.tar artifact SHA-256, not an OCI registry manifest digest."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-107494",
+        "@id": "https://security-tracker.debian.org/tracker/CVE-2026-107494"
+      },
+      "timestamp": "2026-12-02T00:00:00Z",
+      "products": [
+        {
+          "@id": "urn:sas-ram-mcp:oci-config:sha256:dc1489e6ebb67dc75c308abd341940fac3561b37f63cdfe6139cfc2b9e86f465",
+          "hashes": {
+            "sha-256": "a0e894f4bb79e3eba47ff323326d77da792f9c96a1405cac6998055f8d823196"
+          },
+          "subcomponents": [
+            {
+              "@id": "pkg:deb/debian/libssl3t64@3.5.9-1~deb13u1?arch=amd64&distro=debian-13.8"
+            },
+            {
+              "@id": "pkg:deb/debian/openssl-provider-legacy@3.5.9-1~deb13u1?arch=amd64&distro=debian-13.8"
+            },
+            {
+              "@id": "pkg:deb/debian/openssl@3.5.9-1~deb13u1?arch=amd64&distro=debian-13.8"
+            }
+          ]
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "The vulnerable OpenSSL QUIC RETIRE_CONNECTION_ID frame queueing code path is not executed by sas-ram-mcp, which uses TCP TLS and HTTP/1.1 exclusively with no QUIC or HTTP/3.",
+      "status_notes": "Debian source package openssl (3.5.9-1~deb13u1); verified open/postponed in Debian trixie on 2026-12-02. Product hash sha-256 records CI image.tar artifact SHA-256, not an OCI registry manifest digest."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-119373",
+        "@id": "https://security-tracker.debian.org/tracker/CVE-2026-119373"
+      },
+      "timestamp": "2026-12-02T00:00:00Z",
+      "products": [
+        {
+          "@id": "urn:sas-ram-mcp:oci-config:sha256:dc1489e6ebb67dc75c308abd341940fac3561b37f63cdfe6139cfc2b9e86f465",
+          "hashes": {
+            "sha-256": "a0e894f4bb79e3eba47ff323326d77da792f9c96a1405cac6998055f8d823196"
+          },
+          "subcomponents": [
+            {
+              "@id": "pkg:deb/debian/libsqlite3-0@3.46.1-7%2Bdeb13u2?arch=amd64&distro=debian-13.8"
+            }
+          ]
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "The vulnerable SQLite FTS5 fts5MergeRowidLists() code path is not executed by sas-ram-mcp; the application never imports or invokes sqlite3, and FastMCP OAuthProxy uses FileTreeStore.",
+      "status_notes": "Debian source package sqlite3 (3.46.1-7+deb13u2); verified open/no-fix (nodsa: Minor issue) in Debian trixie on 2026-12-02. Product hash sha-256 records CI image.tar artifact SHA-256, not an OCI registry manifest digest."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-119374",
+        "@id": "https://security-tracker.debian.org/tracker/CVE-2026-119374"
+      },
+      "timestamp": "2026-12-02T00:00:00Z",
+      "products": [
+        {
+          "@id": "urn:sas-ram-mcp:oci-config:sha256:dc1489e6ebb67dc75c308abd341940fac3561b37f63cdfe6139cfc2b9e86f465",
+          "hashes": {
+            "sha-256": "a0e894f4bb79e3eba47ff323326d77da792f9c96a1405cac6998055f8d823196"
+          },
+          "subcomponents": [
+            {
+              "@id": "pkg:deb/debian/libsqlite3-0@3.46.1-7%2Bdeb13u2?arch=amd64&distro=debian-13.8"
+            }
+          ]
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "The vulnerable SQLite FTS5 fts5DoSecureDelete() code path is not executed by sas-ram-mcp; the application never imports or invokes sqlite3, and FastMCP OAuthProxy uses FileTreeStore.",
+      "status_notes": "Debian source package sqlite3 (3.46.1-7+deb13u2); verified open/no-fix (nodsa: Minor issue) in Debian trixie on 2026-12-02. Product hash sha-256 records CI image.tar artifact SHA-256, not an OCI registry manifest digest."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-119379",
+        "@id": "https://security-tracker.debian.org/tracker/CVE-2026-119379"
+      },
+      "timestamp": "2026-12-02T00:00:00Z",
+      "products": [
+        {
+          "@id": "urn:sas-ram-mcp:oci-config:sha256:dc1489e6ebb67dc75c308abd341940fac3561b37f63cdfe6139cfc2b9e86f465",
+          "hashes": {
+            "sha-256": "a0e894f4bb79e3eba47ff323326d77da792f9c96a1405cac6998055f8d823196"
+          },
+          "subcomponents": [
+            {
+              "@id": "pkg:deb/debian/libsqlite3-0@3.46.1-7%2Bdeb13u2?arch=amd64&distro=debian-13.8"
+            }
+          ]
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "The vulnerable SQLite session extension sqlite3changeset_apply() code path is not executed by sas-ram-mcp; the application never imports or invokes sqlite3 and processes no SQLite changesets.",
+      "status_notes": "Debian source package sqlite3 (3.46.1-7+deb13u2); verified open/no-fix (nodsa: Minor issue) in Debian trixie on 2026-12-02. Product hash sha-256 records CI image.tar artifact SHA-256, not an OCI registry manifest digest."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-124709",
+        "@id": "https://security-tracker.debian.org/tracker/CVE-2026-124709"
+      },
+      "timestamp": "2026-12-02T00:00:00Z",
+      "products": [
+        {
+          "@id": "urn:sas-ram-mcp:oci-config:sha256:dc1489e6ebb67dc75c308abd341940fac3561b37f63cdfe6139cfc2b9e86f465",
+          "hashes": {
+            "sha-256": "a0e894f4bb79e3eba47ff323326d77da792f9c96a1405cac6998055f8d823196"
+          },
+          "subcomponents": [
+            {
+              "@id": "pkg:deb/debian/libssl3t64@3.5.9-1~deb13u1?arch=amd64&distro=debian-13.8"
+            },
+            {
+              "@id": "pkg:deb/debian/openssl-provider-legacy@3.5.9-1~deb13u1?arch=amd64&distro=debian-13.8"
+            },
+            {
+              "@id": "pkg:deb/debian/openssl@3.5.9-1~deb13u1?arch=amd64&distro=debian-13.8"
+            }
+          ]
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "The vulnerable OpenSSL QUIC server stream-state retention code path is not executed by sas-ram-mcp, which serves TCP HTTP/1.1 only with no QUIC or HTTP/3 listener.",
+      "status_notes": "Debian source package openssl (3.5.9-1~deb13u1); verified open/postponed in Debian trixie on 2026-12-02. Product hash sha-256 records CI image.tar artifact SHA-256, not an OCI registry manifest digest."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-16742",
+        "@id": "https://security-tracker.debian.org/tracker/CVE-2026-16742"
+      },
+      "timestamp": "2026-12-02T00:00:00Z",
+      "products": [
+        {
+          "@id": "urn:sas-ram-mcp:oci-config:sha256:dc1489e6ebb67dc75c308abd341940fac3561b37f63cdfe6139cfc2b9e86f465",
+          "hashes": {
+            "sha-256": "a0e894f4bb79e3eba47ff323326d77da792f9c96a1405cac6998055f8d823196"
+          },
+          "subcomponents": [
+            {
+              "@id": "pkg:deb/debian/libsystemd0@257.13-1~deb13u1?arch=amd64&distro=debian-13.8"
+            },
+            {
+              "@id": "pkg:deb/debian/libudev1@257.13-1~deb13u1?arch=amd64&distro=debian-13.8"
+            }
+          ]
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "Although libsystemd0 and libudev1 are installed in the base image, the vulnerable systemd-homed and homectl runtime components are absent from the shipped container image.",
+      "status_notes": "Debian source package systemd (257.13-1~deb13u1); scanned libraries libsystemd0/libudev1 are present while affected systemd-homed/homectl are absent. Verified open/no-fix (nodsa: Minor issue) in Debian trixie on 2026-12-02. Product hash sha-256 records CI image.tar artifact SHA-256, not an OCI registry manifest digest."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-54369",
+        "@id": "https://security-tracker.debian.org/tracker/CVE-2026-54369"
+      },
+      "timestamp": "2026-12-02T00:00:00Z",
+      "products": [
+        {
+          "@id": "urn:sas-ram-mcp:oci-config:sha256:dc1489e6ebb67dc75c308abd341940fac3561b37f63cdfe6139cfc2b9e86f465",
+          "hashes": {
+            "sha-256": "a0e894f4bb79e3eba47ff323326d77da792f9c96a1405cac6998055f8d823196"
+          },
+          "subcomponents": [
+            {
+              "@id": "pkg:deb/debian/libacl1@2.3.2-2%2Bb1?arch=amd64&distro=debian-13.8"
+            }
+          ]
+        }
+      ],
+      "status": "affected",
+      "status_notes": "Debian source package acl (libacl1 2.3.2-2+b1) is present in the shipped image and no Debian trixie fix is currently available (verified 2026-12-02; point-release update pending). sas-ram-mcp does not invoke ACL APIs or utilities (setfacl/getfacl are absent), runs as non-root UID 10001 with allowPrivilegeEscalation=false, capabilities.drop=ALL, RuntimeDefault seccomp, readOnlyRootFilesystem=true, and exposes no interactive shell, materially constraining local exploitability. This remains a residual affected finding pending Debian remediation and independent security review. Product hash sha-256 records CI image.tar artifact SHA-256, not an OCI registry manifest digest.",
+      "action_statement": "Monitor Debian trixie point-release availability for a fixed libacl1 package, refresh the pinned base image immediately once available, and rerun Trivy, CycloneDX SBOM, and container vulnerability-policy gates.",
+      "action_statement_timestamp": "2026-12-02T00:00:00Z"
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-76642",
+        "@id": "https://security-tracker.debian.org/tracker/CVE-2026-76642"
+      },
+      "timestamp": "2026-12-02T00:00:00Z",
+      "products": [
+        {
+          "@id": "urn:sas-ram-mcp:oci-config:sha256:dc1489e6ebb67dc75c308abd341940fac3561b37f63cdfe6139cfc2b9e86f465",
+          "hashes": {
+            "sha-256": "a0e894f4bb79e3eba47ff323326d77da792f9c96a1405cac6998055f8d823196"
+          },
+          "subcomponents": [
+            {
+              "@id": "pkg:deb/debian/bsdutils@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8&epoch=1"
+            },
+            {
+              "@id": "pkg:deb/debian/libblkid1@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8"
+            },
+            {
+              "@id": "pkg:deb/debian/liblastlog2-2@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8"
+            },
+            {
+              "@id": "pkg:deb/debian/libmount1@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8"
+            },
+            {
+              "@id": "pkg:deb/debian/libsmartcols1@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8"
+            },
+            {
+              "@id": "pkg:deb/debian/libuuid1@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8"
+            },
+            {
+              "@id": "pkg:deb/debian/login@4.16.0-2%2Breally2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8&epoch=1"
+            },
+            {
+              "@id": "pkg:deb/debian/mount@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8"
+            },
+            {
+              "@id": "pkg:deb/debian/util-linux@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8"
+            }
+          ]
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "The vulnerable util-linux mount helper X-mount post-hook code path is not executed by sas-ram-mcp; the application never spawns mount, runs as non-root UID 10001 with all Linux capabilities dropped and allowPrivilegeEscalation=false.",
+      "status_notes": "Debian source package util-linux (2.41.5-0+deb13u1); verified open/no-fix (nodsa: Minor issue) in Debian trixie on 2026-12-02. Product hash sha-256 records CI image.tar artifact SHA-256, not an OCI registry manifest digest."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-78408",
+        "@id": "https://security-tracker.debian.org/tracker/CVE-2026-78408"
+      },
+      "timestamp": "2026-12-02T00:00:00Z",
+      "products": [
+        {
+          "@id": "urn:sas-ram-mcp:oci-config:sha256:dc1489e6ebb67dc75c308abd341940fac3561b37f63cdfe6139cfc2b9e86f465",
+          "hashes": {
+            "sha-256": "a0e894f4bb79e3eba47ff323326d77da792f9c96a1405cac6998055f8d823196"
+          },
+          "subcomponents": [
+            {
+              "@id": "pkg:deb/debian/bsdutils@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8&epoch=1"
+            },
+            {
+              "@id": "pkg:deb/debian/libblkid1@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8"
+            },
+            {
+              "@id": "pkg:deb/debian/liblastlog2-2@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8"
+            },
+            {
+              "@id": "pkg:deb/debian/libmount1@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8"
+            },
+            {
+              "@id": "pkg:deb/debian/libsmartcols1@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8"
+            },
+            {
+              "@id": "pkg:deb/debian/libuuid1@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8"
+            },
+            {
+              "@id": "pkg:deb/debian/login@4.16.0-2%2Breally2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8&epoch=1"
+            },
+            {
+              "@id": "pkg:deb/debian/mount@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8"
+            },
+            {
+              "@id": "pkg:deb/debian/util-linux@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8"
+            }
+          ]
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "The vulnerable util-linux nsenter --join-cgroup code path is not executed by sas-ram-mcp; the application never spawns nsenter, runs as non-root UID 10001 with all Linux capabilities dropped and allowPrivilegeEscalation=false.",
+      "status_notes": "Debian source package util-linux (2.41.5-0+deb13u1); verified open/no-fix (nodsa: Minor issue) in Debian trixie on 2026-12-02. Product hash sha-256 records CI image.tar artifact SHA-256, not an OCI registry manifest digest."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-78409",
+        "@id": "https://security-tracker.debian.org/tracker/CVE-2026-78409"
+      },
+      "timestamp": "2026-12-02T00:00:00Z",
+      "products": [
+        {
+          "@id": "urn:sas-ram-mcp:oci-config:sha256:dc1489e6ebb67dc75c308abd341940fac3561b37f63cdfe6139cfc2b9e86f465",
+          "hashes": {
+            "sha-256": "a0e894f4bb79e3eba47ff323326d77da792f9c96a1405cac6998055f8d823196"
+          },
+          "subcomponents": [
+            {
+              "@id": "pkg:deb/debian/bsdutils@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8&epoch=1"
+            },
+            {
+              "@id": "pkg:deb/debian/libblkid1@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8"
+            },
+            {
+              "@id": "pkg:deb/debian/liblastlog2-2@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8"
+            },
+            {
+              "@id": "pkg:deb/debian/libmount1@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8"
+            },
+            {
+              "@id": "pkg:deb/debian/libsmartcols1@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8"
+            },
+            {
+              "@id": "pkg:deb/debian/libuuid1@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8"
+            },
+            {
+              "@id": "pkg:deb/debian/login@4.16.0-2%2Breally2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8&epoch=1"
+            },
+            {
+              "@id": "pkg:deb/debian/mount@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8"
+            },
+            {
+              "@id": "pkg:deb/debian/util-linux@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8"
+            }
+          ]
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "The vulnerable util-linux mount X-mount.subdir detached-tree code path is not executed by sas-ram-mcp; the application never spawns mount, runs as non-root UID 10001 with all Linux capabilities dropped and readOnlyRootFilesystem=true.",
+      "status_notes": "Debian source package util-linux (2.41.5-0+deb13u1); verified open/no-fix (nodsa: Minor issue) in Debian trixie on 2026-12-02. Product hash sha-256 records CI image.tar artifact SHA-256, not an OCI registry manifest digest."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-78410",
+        "@id": "https://security-tracker.debian.org/tracker/CVE-2026-78410"
+      },
+      "timestamp": "2026-12-02T00:00:00Z",
+      "products": [
+        {
+          "@id": "urn:sas-ram-mcp:oci-config:sha256:dc1489e6ebb67dc75c308abd341940fac3561b37f63cdfe6139cfc2b9e86f465",
+          "hashes": {
+            "sha-256": "a0e894f4bb79e3eba47ff323326d77da792f9c96a1405cac6998055f8d823196"
+          },
+          "subcomponents": [
+            {
+              "@id": "pkg:deb/debian/bsdutils@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8&epoch=1"
+            },
+            {
+              "@id": "pkg:deb/debian/libblkid1@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8"
+            },
+            {
+              "@id": "pkg:deb/debian/liblastlog2-2@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8"
+            },
+            {
+              "@id": "pkg:deb/debian/libmount1@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8"
+            },
+            {
+              "@id": "pkg:deb/debian/libsmartcols1@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8"
+            },
+            {
+              "@id": "pkg:deb/debian/libuuid1@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8"
+            },
+            {
+              "@id": "pkg:deb/debian/login@4.16.0-2%2Breally2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8&epoch=1"
+            },
+            {
+              "@id": "pkg:deb/debian/mount@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8"
+            },
+            {
+              "@id": "pkg:deb/debian/util-linux@2.41.5-0%2Bdeb13u1?arch=amd64&distro=debian-13.8"
+            }
+          ]
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "The vulnerable util-linux SUID mount(8) restricted bind-mount code path is not executed by sas-ram-mcp; the application never spawns mount, and allowPrivilegeEscalation=false with all capabilities dropped blocks SUID escalation.",
+      "status_notes": "Debian source package util-linux (2.41.5-0+deb13u1); verified open/no-fix (nodsa: Minor issue) in Debian trixie on 2026-12-02. Product hash sha-256 records CI image.tar artifact SHA-256, not an OCI registry manifest digest."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-9538",
+        "@id": "https://security-tracker.debian.org/tracker/CVE-2026-9538"
+      },
+      "timestamp": "2026-12-02T00:00:00Z",
+      "products": [
+        {
+          "@id": "urn:sas-ram-mcp:oci-config:sha256:dc1489e6ebb67dc75c308abd341940fac3561b37f63cdfe6139cfc2b9e86f465",
+          "hashes": {
+            "sha-256": "a0e894f4bb79e3eba47ff323326d77da792f9c96a1405cac6998055f8d823196"
+          },
+          "subcomponents": [
+            {
+              "@id": "pkg:deb/debian/perl-base@5.40.1-6%2Bdeb13u1?arch=amd64&distro=debian-13.8"
+            }
+          ]
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "Although perl-base is installed in the base image, the vulnerable Perl Archive::Tar module is absent from the shipped container image and Perl is never invoked by sas-ram-mcp.",
+      "status_notes": "Debian source package perl (perl-base 5.40.1-6+deb13u1); scanned package perl-base is present while affected Archive::Tar module is absent. Verified open/postponed in Debian trixie on 2026-12-02. Product hash sha-256 records CI image.tar artifact SHA-256, not an OCI registry manifest digest."
+    }
+  ]
+}

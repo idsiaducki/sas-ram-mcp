@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "sas-ram": {
+      "command": "/path/to/MCPRAM/.venv/bin/sas-ram-mcp",
+      "args": ["--transport", "stdio"],
+      "env": {
+        "SAS_RAM_BASE_URL": "https://ram.example.com/SASRetrievalAgentManager/api/v1",
+        "SAS_RAM_VERIFY_SSL": "true",
+        "SAS_RAM_REQUEST_TIMEOUT": "30.0",
+        "SAS_RAM_ACCESS_TOKEN": "<ephemeral-bearer-token>",
+        "SAS_RAM_MCP_ENABLE_WRITE": "false",
+        "SAS_RAM_MCP_ENABLE_DESTRUCTIVE": "false"
+      }
+    }
+  }
+}

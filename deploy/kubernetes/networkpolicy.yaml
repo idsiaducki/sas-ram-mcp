@@ -1,0 +1,82 @@
+# Optional Kubernetes NetworkPolicies for sas-ram-mcp (excluded from default kustomization.yaml).
+#
+# Generic policy intent:
+# - Replace <ingress-namespace> and <viya-public-ip> with verified values from
+#   the target cluster before applying.
+# - sas-ram-mcp-ingress: allow TCP 8000 only from ingress controller pods.
+# - sas-ram-mcp-egress: allow DNS (UDP/TCP 53) to kube-dns and HTTPS (TCP 443)
+#   to the SAS Viya endpoint (<viya-public-ip>/32, or adapt to an FQDN-aware
+#   egress policy where supported by the cluster CNI).
+# - Native OAuth CIMD clients (for example, VS Code) also require outbound HTTPS
+#   to the client metadata host unless a local bridge such as mcp-remote is used.
+#
+# Operational notes:
+# - Apply after baseline OAuth and SAS RAM connectivity are verified.
+# - Rollback: delete sas-ram-mcp-egress and/or sas-ram-mcp-ingress without restarting the pod.
+# - Once sas-ram-mcp-ingress is applied, `kubectl port-forward` to the Service
+#   may be blocked; verify via the external HTTPS route instead.
+# - If <viya-public-ip> changes, update the /32 CIDR below or delete
+#   NetworkPolicy/sas-ram-mcp-egress while updating.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sas-ram-mcp-ingress
+  labels:
+    app.kubernetes.io/name: sas-ram-mcp
+    app.kubernetes.io/component: mcp-server
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: sas-ram-mcp
+  policyTypes:
+    - Ingress
+  ingress:
+    # Allow TCP 8000 ONLY from Contour Envoy pods in <ingress-namespace>.
+    # IMPORTANT: namespaceSelector and podSelector MUST stay in the same `from`
+    # entry (logical AND), not separate list items (logical OR).
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: "<ingress-namespace>"
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: contour
+              app.kubernetes.io/component: envoy
+      ports:
+        - protocol: TCP
+          port: 8000
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sas-ram-mcp-egress
+  labels:
+    app.kubernetes.io/name: sas-ram-mcp
+    app.kubernetes.io/component: mcp-server
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: sas-ram-mcp
+  policyTypes:
+    - Egress
+  egress:
+    # Allow DNS resolution (UDP + TCP 53) only to kube-dns in kube-system.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # Allow HTTPS (TCP 443) egress only to the pinned Viya public IP (/32).
+    - to:
+        - ipBlock:
+            cidr: "<viya-public-ip>/32"
+      ports:
+        - protocol: TCP
+          port: 443

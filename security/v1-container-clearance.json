@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "release": "v1.0.0",
+  "approval_state": "READY_FOR_INDEPENDENT_REVIEW",
+  "artifact_binding": {
+    "artifact_source_commit": "6127a5c40eb2e9425df0a37d5a953d9ae323989c",
+    "assessment_repository_commit": "42a06b3c31c81310bb8b40b7e24c48cbd27c9fb1",
+    "image_artifact_sha256": "a0e894f4bb79e3eba47ff323326d77da792f9c96a1405cac6998055f8d823196",
+    "image_id": "sha256:dc1489e6ebb67dc75c308abd341940fac3561b37f63cdfe6139cfc2b9e86f465",
+    "published_oci_digest": null,
+    "sbom_sha256": "2333a93bbfe910fa455fe6621623e2cf88242a970ced68f3c9cff967ea4a911c",
+    "trivy_sha256": "4105226204157b1121b0210fbea3ac691ae1019880a628483c8697a014eaf65a",
+    "provenance_sha256": "73410f16e46b2af481105e6c1f4a604121305b8b9e34a900b1a650214dfb26b7",
+    "vex_path": "security/openvex/v1.0.0.json",
+    "vex_sha256": "f4278aaa6bf03d1c13fe2884d28cd495a8575269d16a640a3703f4e0ee7d868d"
+  },
+  "review_window": {
+    "review_date": "2026-12-02",
+    "expires": "2026-12-26",
+    "max_window_days": 30
+  },
+  "external_verification": {
+    "verified_date": "2026-12-02",
+    "authoritative_sources": [
+      "Debian Security Tracker",
+      "Debian trixie package repository",
+      "Debian trixie-security package repository",
+      "Docker Official Images",
+      "pip-audit / OSV"
+    ],
+    "trixie_unfixed_high_unique": 13,
+    "trixie_fix_available": 0,
+    "python_vulnerabilities": 0,
+    "python_fixable_vulnerabilities": 0,
+    "base_refresh_linux_amd64_cves_removed": 0,
+    "libzstd_workaround": "KEEP",
+    "historical_regression_cve_2026_124851": "absent"
+  },
+  "affected_findings_mitigation": [
+    {
+      "cve": "CVE-2026-54369",
+      "status": "affected",
+      "component": "libacl1",
+      "installed_version": "2.3.2-2+b1",
+      "risk_acceptance_required": true,
+      "impact_statement": "libacl1 (2.3.2-2+b1) is present in the Debian trixie runtime image (linked by base coreutils), but local symlink-traversal exploitability is materially constrained because sas-ram-mcp invokes no ACL APIs or utilities, runs as non-root UID 10001 with all Linux capabilities dropped and a read-only root filesystem, and exposes no interactive shell or multi-user local access.",
+      "mitigations": [
+        "non-root UID 10001",
+        "allowPrivilegeEscalation=false",
+        "capabilities.drop=ALL",
+        "RuntimeDefault seccomp",
+        "readOnlyRootFilesystem=true",
+        "no application ACL calls",
+        "setfacl/getfacl absent",
+        "no interactive shell or multi-user local access"
+      ],
+      "remediation_action": "Monitor Debian trixie point release availability for a fixed libacl1 package, refresh the pinned base image immediately when fixed, and rerun Trivy, CycloneDX SBOM, and container vulnerability-policy gates."
+    }
+  ],
+  "independent_review": {
+    "required": true,
+    "reviewer_role": "independent security reviewer",
+    "decision": null,
+    "decision_date": null,
+    "notes": null
+  },
+  "public_release_clearance": {
+    "granted": false,
+    "granted_date": null,
+    "granted_by_role": null,
+    "notes": null
+  }
+}

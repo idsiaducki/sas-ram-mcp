@@ -1,0 +1,17 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Recommended overlay for SAS Viya / SASLogon:
+# switches sas-ram-mcp to stock FastMCP 'oauth-proxy' mode (requires Secret
+# 'sas-ram-mcp-secrets' with SAS_RAM_MCP_JWT_SIGNING_KEY created outside Git),
+# mounts a cloud-neutral RWO PVC for persistent OAuth state, and applies
+# Contour pathRewritePolicy for the 6 OAuth/AS-metadata routes under
+# /sas-ram-mcp without claiming shared root OAuth routes.
+resources:
+  - ../../base
+  - pvc.yaml
+
+patches:
+  - path: configmap-patch.yaml
+  - path: deployment-patch.yaml
+  - path: httpproxy-patch.yaml

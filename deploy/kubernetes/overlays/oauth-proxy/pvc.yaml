@@ -1,0 +1,25 @@
+# Cloud-neutral ReadWriteOnce PersistentVolumeClaim for FastMCP OAuthProxy state.
+#
+# Portability contract:
+# - `storageClassName` is intentionally omitted so generic Kubernetes clusters
+#   provision from the cluster's default StorageClass.
+# - Production operators SHOULD explicitly materialize an approved RWO
+#   filesystem-backed StorageClass that provides atomic same-filesystem rename,
+#   fsync durability, and stable single-writer POSIX semantics required by
+#   FastMCP's encrypted FileTreeStore.
+# - Single-replica only (requires Deployment replicas: 1 and strategy: Recreate).
+# - Do NOT enable automated volume backups/snapshots on this PVC; OAuth state
+#   contains Fernet-encrypted upstream tokens and is recoverable via re-login.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: sas-ram-mcp-oauth-state
+  labels:
+    app.kubernetes.io/name: sas-ram-mcp
+    app.kubernetes.io/component: mcp-server
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi

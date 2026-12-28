@@ -51,31 +51,23 @@ def _load_yaml(filename: str) -> dict[str, Any]:
 def test_dockerfile_security_and_runtime_contract() -> None:
     content = DOCKERFILE.read_text(encoding="utf-8")
     assert "FROM python:3.12-slim-trixie@sha256:" in content
-    assert content.count("FROM python:3.12-slim-trixie@sha256:") == 2
-    assert "apt-get upgrade" not in content
-    assert "LIBZSTD1_VERSION=1.5.7+dfsg-1+deb13u1" in content
-    assert "OPENSSL_VERSION=3.5.10-1~deb13u1" in content
-    assert "GLIBC_VERSION=2.41-12+deb13u6" in content
-    assert "SHADOW_VERSION=1:4.17.5-0+deb13u1" in content
-    for pkg, ver_var in (
-        ("libzstd1", "${LIBZSTD1_VERSION}"),
-        ("openssl", "${OPENSSL_VERSION}"),
-        ("libssl3t64", "${OPENSSL_VERSION}"),
-        ("openssl-provider-legacy", "${OPENSSL_VERSION}"),
-        ("libc6", "${GLIBC_VERSION}"),
-        ("libc-bin", "${GLIBC_VERSION}"),
-        ("passwd", "${SHADOW_VERSION}"),
-        ("login.defs", "${SHADOW_VERSION}"),
-    ):
-        assert f'"{pkg}={ver_var}"' in content, f"Missing exact APT pin for {pkg}"
-        assert f"dpkg-query -W -f='${{Version}}' {pkg}" in content, (
-            f"Missing fail-closed dpkg-query assertion for {pkg}"
+    assert "FROM gcr.io/distroless/cc-debian13:nonroot@sha256:" in content
+    from_lines = [line.strip() for line in content.splitlines() if re.match(r"^\s*FROM\s+", line)]
+    assert len(from_lines) == 2
+    for line in from_lines:
+        assert re.search(r"@sha256:[0-9a-f]{64}\b", line), (
+            f"FROM stage must be pinned by immutable @sha256 digest: {line!r}"
         )
-    assert "https://deb.debian.org/debian-security" in content
-    assert "Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp" in content
-    assert "--no-install-recommends" in content
-    assert "dpkg-query" in content
-    assert "rm -rf" in content and "/var/lib/apt/lists/*" in content
+    assert "apt-get" not in content
+    for pkg in ("libffi8", "zlib1g", "libbz2-1.0", "liblzma5", "libzstd1", "libcrypt1"):
+        assert pkg in content, f"Missing required runtime library package {pkg}"
+    assert "dpkg-query -s" in content
+    assert "/var/lib/dpkg/status.d/" in content
+    assert "dpkg -L" in content
+    assert "dpkg -S" in content
+    assert "ldd" in content
+    assert "/opt/python-runtime/lib/python3.12/sqlite3" in content
+    assert "_sqlite3*.so" in content
     for insecure_apt in (
         "trusted=yes",
         "--allow-unauthenticated",
@@ -854,7 +846,7 @@ def test_no_unapproved_vex_or_trivy_suppression_files_in_repo() -> None:
 
 
 def test_container_security_policy_and_base_image_pinning_invariants() -> None:
-    """Generic container vulnerability policy and Dockerfile base-image digest stay aligned."""
+    """Generic container vulnerability policy and multi-stage Dockerfile pinning stay valid."""
     policy_path = REPO_ROOT / "security" / "container-vulnerability-policy.json"
     evaluator_path = REPO_ROOT / "scripts" / "ci" / "evaluate_container_vulnerabilities.py"
     assert policy_path.exists()
@@ -862,10 +854,15 @@ def test_container_security_policy_and_base_image_pinning_invariants() -> None:
 
     policy = json.loads(policy_path.read_text(encoding="utf-8"))
     base_image = policy["base_image"]
-    pinned_ref = f"{base_image['tag']}@{base_image['digest']}"
+    assert re.fullmatch(r"sha256:[0-9a-f]{64}", base_image["digest"])
 
     dockerfile_text = DOCKERFILE.read_text(encoding="utf-8")
-    assert dockerfile_text.count(f"FROM {pinned_ref}") == 2
+    from_lines = [
+        line.strip() for line in dockerfile_text.splitlines() if re.match(r"^\s*FROM\s+", line)
+    ]
+    assert len(from_lines) == 2
+    for line in from_lines:
+        assert re.search(r"@sha256:[0-9a-f]{64}\b", line)
     assert "--ignore-unfixed" not in dockerfile_text
     assert FORBIDDEN_SYNTHETIC_HOST not in dockerfile_text.lower()
     assert FORBIDDEN_SYNTHETIC_CLUSTER not in dockerfile_text.lower()

@@ -127,6 +127,8 @@ Add this entry to your MCP client configuration (replace `<VIYA_HOST>`):
 
 ## Security Considerations & Common Failures
 
+- **Hardened Distroless runtime (`linux/amd64`, `linux/arm64`)**: The container runs as non-root `10001:10001` on `gcr.io/distroless/cc-debian13:nonroot` with a read-only root filesystem, dropped Linux capabilities, and no shell (`/bin/sh`), `apt`, `dpkg`, `sqlite3`, or `util-linux`. This minimizes OS package attack surface while preserving full Trivy/SBOM visibility via `/var/lib/dpkg/status.d/` metadata (only core runtime libraries such as `libc6`, `libssl3t64`, and `libgcc-s1` remain).
+- **Debugging without a shell**: Because the runtime image intentionally contains no shell or package manager, `kubectl exec ... -- sh` is not available. Inspect pods using `kubectl logs -n "${NS}" deploy/sas-ram-mcp`, HTTP probes (`/health/live`, `/health/ready`), `kubectl describe pod`, or Kubernetes ephemeral debug containers (`kubectl debug -it <pod> --image=<approved-debug-image> --target=sas-ram-mcp`).
 - Always enforce `SAS_RAM_VERIFY_SSL=true`, pin images by `@sha256:` digest, keep `SAS_RAM_MCP_JWT_SIGNING_KEY` outside Git, and review optional [`deploy/kubernetes/networkpolicy.yaml`](../../deploy/kubernetes/networkpolicy.yaml) and [docs/threat-model.md](../threat-model.md).
 
 | Issue | Likely Cause | Action |

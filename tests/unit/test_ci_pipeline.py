@@ -179,3 +179,40 @@ def test_verify_lockfile_offline_integrity_compatibility_and_refresh(tmp_path: P
         "Trivy",
     ):
         assert token in dep_doc, token
+
+
+def test_verify_base_digest_supports_multi_stage_distroless_and_rejects_drift(
+    tmp_path: Path,
+) -> None:
+    script = CI_SCRIPTS_DIR / "verify_base_digest.sh"
+    # Production Dockerfile passes
+    prod = subprocess.run(
+        ["bash", str(script), str(REPO_ROOT / "Dockerfile")],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert prod.returncode == 0, prod.stderr
+    assert "2 FROM stages pinned" in prod.stdout
+
+    # Drift on the same base image tag fails closed
+    drifted = tmp_path / "Dockerfile.drift"
+    drifted.write_text(
+        f"FROM python:3.12-slim-trixie@sha256:{'a' * 64} AS builder\n"
+        f"FROM python:3.12-slim-trixie@sha256:{'b' * 64} AS runtime\n",
+        encoding="utf-8",
+    )
+    res_drift = subprocess.run(
+        ["bash", str(script), str(drifted)], capture_output=True, text=True, check=False
+    )
+    assert res_drift.returncode != 0
+    assert "drifted" in res_drift.stderr
+
+    # Mutable :latest tag fails closed
+    latest = tmp_path / "Dockerfile.latest"
+    latest.write_text("FROM python:latest AS runtime\n", encoding="utf-8")
+    res_latest = subprocess.run(
+        ["bash", str(script), str(latest)], capture_output=True, text=True, check=False
+    )
+    assert res_latest.returncode != 0
+    assert ":latest" in res_latest.stderr

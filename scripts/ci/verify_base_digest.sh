@@ -19,19 +19,20 @@ if [[ "${#from_lines[@]}" -eq 0 ]]; then
   exit 1
 fi
 
-expected_digest=""
+declare -A tag_digests=()
 for line in "${from_lines[@]}"; do
-  if ! [[ "${line}" =~ @sha256:([0-9a-f]{64}) ]]; then
+  ref="$(printf '%s\n' "${line}" | awk '{print $2}')"
+  if ! [[ "${ref}" =~ ^([^@]+)@sha256:([0-9a-f]{64})$ ]]; then
     echo "ERROR: FROM instruction lacks immutable @sha256 digest: ${line}" >&2
     exit 1
   fi
-  digest="${BASH_REMATCH[1]}"
-  if [[ -z "${expected_digest}" ]]; then
-    expected_digest="${digest}"
-  elif [[ "${digest}" != "${expected_digest}" ]]; then
-    echo "ERROR: Builder and runtime FROM digests drifted (${expected_digest} vs ${digest})." >&2
+  base_tag="${BASH_REMATCH[1]}"
+  digest="${BASH_REMATCH[2]}"
+  if [[ -n "${tag_digests[${base_tag}]:-}" && "${tag_digests[${base_tag}]}" != "${digest}" ]]; then
+    echo "ERROR: Base image '${base_tag}' drifted across stages (${tag_digests[${base_tag}]} vs ${digest})." >&2
     exit 1
   fi
+  tag_digests["${base_tag}"]="${digest}"
 done
 
-echo "OK: All ${#from_lines[@]} FROM stages pinned to sha256:${expected_digest}."
+echo "OK: All ${#from_lines[@]} FROM stages pinned by immutable @sha256 digest (${#tag_digests[@]} unique base image(s))."

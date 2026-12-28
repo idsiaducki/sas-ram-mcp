@@ -4,13 +4,14 @@ Run MCPRAM locally on your workstation as a single-user `stdio` subprocess (no K
 
 ## Container Distribution (GHCR)
 
-Public MCPRAM container images are prepared for distribution via GitHub Container Registry (GHCR) using immutable `@sha256:` digests (see [docs/ci-cd-security.md](../ci-cd-security.md) for SBOM, provenance, and Cosign verification):
+Public MCPRAM container images are distributed via GitHub Container Registry (GHCR) using immutable `@sha256:` digests (see [docs/ci-cd-security.md](../ci-cd-security.md) for SBOM, provenance, and Cosign verification):
 
 - **Source Repository**: `https://github.com/idsiaducki/sas-ram-mcp`
+- **GitHub Release (`v1.0.0`)**: `https://github.com/idsiaducki/sas-ram-mcp/releases/tag/v1.0.0`
 - **Container Registry**: `ghcr.io/idsiaducki/sas-ram-mcp`
-- **Immutable Image Reference**: `ghcr.io/idsiaducki/sas-ram-mcp@sha256:<PUBLISHED_SHA256_DIGEST>` *(placeholder until the first cleared GitHub Release is published; replace with the exact 64-character lowercase SHA-256 digest from an approved release and never use `:latest`)*
+- **Immutable Image Reference (`v1.0.0`)**: `ghcr.io/idsiaducki/sas-ram-mcp@sha256:068267626326da3f5653606e5d41c8f1e90d572c80df852ed0dd2de57e29e184` *(always pin the exact 64-character lowercase SHA-256 digest from an approved release and never use `:latest`)*
 
-If no public GHCR release digest is published yet, use [Step 7 (Local Python Install)](#7-alternative-local-python-install-without-docker-run-on-workstation) or build locally with `docker build -t sas-ram-mcp:local .`.
+If you prefer not to use Docker, see [Step 7 (Local Python Install)](#7-alternative-local-python-install-without-docker-run-on-workstation) or build locally with `docker build -t sas-ram-mcp:local .`.
 
 ## Operating Modes
 
@@ -30,7 +31,7 @@ If no public GHCR release digest is published yet, use [Step 7 (Local Python Ins
 ## 2. Pull the Immutable Image from GHCR (`RUN ON WORKSTATION`)
 
 ```bash
-export IMAGE_REF="ghcr.io/idsiaducki/sas-ram-mcp@sha256:<PUBLISHED_SHA256_DIGEST>"
+export IMAGE_REF="ghcr.io/idsiaducki/sas-ram-mcp@sha256:068267626326da3f5653606e5d41c8f1e90d572c80df852ed0dd2de57e29e184"
 docker pull "${IMAGE_REF}"
 ```
 
@@ -59,7 +60,7 @@ Expected: `auth status` exits `0` with `Usable credential : yes` and `Endpoint c
 
 ## 4. Configure Your MCP Client (`RUN ON MCP CLIENT`)
 
-Add this entry to your MCP client configuration file (`mcpServers`). Replace `<UID>:<GID>` (output of `id -u` and `id -g` on Linux/WSL; omit `--user` on macOS/Windows Docker Desktop if not needed), `/absolute/path/to/home`, `<VIYA_HOST>`, and `<PUBLISHED_SHA256_DIGEST>`. Keep `-i` without `-t` so `stdio` JSON-RPC stays clean, and never put bearer tokens in JSON:
+Add this entry to your MCP client configuration file (`mcpServers`). Replace `<UID>:<GID>` (output of `id -u` and `id -g` on Linux/WSL; omit `--user` on macOS/Windows Docker Desktop if not needed), `/absolute/path/to/home`, and `<VIYA_HOST>`. Keep `-i` without `-t` so `stdio` JSON-RPC stays clean, and never put bearer tokens in JSON:
 
 ```json
 {
@@ -82,7 +83,7 @@ Add this entry to your MCP client configuration file (`mcpServers`). Replace `<U
         "SAS_RAM_MCP_ENABLE_DESTRUCTIVE=false",
         "-v",
         "/absolute/path/to/home/.sas-ram-mcp:/tmp/.sas-ram-mcp:ro",
-        "ghcr.io/idsiaducki/sas-ram-mcp@sha256:<PUBLISHED_SHA256_DIGEST>",
+        "ghcr.io/idsiaducki/sas-ram-mcp@sha256:068267626326da3f5653606e5d41c8f1e90d572c80df852ed0dd2de57e29e184",
         "--transport",
         "stdio"
       ]
@@ -128,7 +129,7 @@ Then configure your MCP client with `"command": "/path/to/sas-ram-mcp/.venv/bin/
 
 | Symptom | Cause | Resolution |
 | --- | --- | --- |
-| `manifest unknown` or `unauthorized` on `docker pull` | Placeholder digest not replaced or private registry auth required | Replace `<PUBLISHED_SHA256_DIGEST>` with the exact digest from an approved GHCR release (never `:latest`), or build locally. |
+| `manifest unknown` or `unauthorized` on `docker pull` | Digest typo, network/proxy block, or private mirror auth required | Verify the exact `@sha256:` digest from the [v1.0.0 GitHub Release](https://github.com/idsiaducki/sas-ram-mcp/releases/tag/v1.0.0) (never `:latest`), check registry access, or build locally. |
 | `unsafe_permissions` in `auth status` | Group/world permissions on credential file | Run `chmod 700 ~/.sas-ram-mcp && chmod 600 ~/.sas-ram-mcp/credentials.json`. |
 | `Endpoint compatibility: mismatch` or expired token | Cached token host mismatch or expiry | Re-run `sas-ram-mcp-login --endpoint "https://<VIYA_HOST>"` with the exact host used in `SAS_RAM_BASE_URL`. |
 | TLS certificate verification error | Enterprise CA not in default trust store | Mount your enterprise CA PEM file and set `SAS_RAM_CA_BUNDLE`; keep `SAS_RAM_VERIFY_SSL=true`. |

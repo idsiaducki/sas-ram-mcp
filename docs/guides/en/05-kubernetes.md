@@ -50,7 +50,11 @@ kubectl get namespace "<NAMESPACE>"
 
 ## 3. Prepare the Container Image by Immutable Digest
 
-Always deploy MCPRAM using an immutable `@sha256:` image digest (`<IMAGE_DIGEST>`), never `:latest` or a mutable tag. Public container images are published to GitHub Container Registry (`ghcr.io/idsiaducki/sas-ram-mcp@sha256:<PUBLISHED_SHA256_DIGEST>` once an approved release is available).
+Always deploy MCPRAM using an immutable `@sha256:` image digest (`<IMAGE_DIGEST>`), never `:latest` or a mutable tag. The published `v1.0.0` container image is available on GitHub Container Registry (`https://github.com/idsiaducki/sas-ram-mcp/releases/tag/v1.0.0`):
+
+```bash
+export IMAGE_REF="ghcr.io/idsiaducki/sas-ram-mcp@sha256:068267626326da3f5653606e5d41c8f1e90d572c80df852ed0dd2de57e29e184"
+```
 
 To build locally from the repository `Dockerfile` (which pins `python:3.12-slim-trixie` by digest and installs hash-verified `requirements.lock` packages):
 

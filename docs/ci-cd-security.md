@@ -2,7 +2,7 @@
 
 This document defines the GitHub Actions CI/CD supply-chain security architecture for `sas-ram-mcp` (`https://github.com/idsiaducki/sas-ram-mcp` -> `ghcr.io/idsiaducki/sas-ram-mcp`).
 
-> **Release Clearance Status**: Public GitHub Actions workflows (`.github/workflows/ci.yml` and `.github/workflows/release-ghcr.yml`) are implemented, while public-release container security clearance (`security/v1-container-clearance.json`) remains `READY_FOR_INDEPENDENT_REVIEW` (`granted: false`). No public GHCR image is published until clearance is explicitly granted and a protected semantic version tag is released.
+> **Published Release (`v1.0.0`)**: MCPRAM `v1.0.0` is published on GitHub Releases (`https://github.com/idsiaducki/sas-ram-mcp/releases/tag/v1.0.0`) and GHCR at immutable digest `ghcr.io/idsiaducki/sas-ram-mcp@sha256:068267626326da3f5653606e5d41c8f1e90d572c80df852ed0dd2de57e29e184`. All public GHCR promotions are gated by `.github/workflows/prepare-release-candidate.yml` and `.github/workflows/release-ghcr.yml` with fail-closed clearance verification.
 
 ---
 
@@ -59,10 +59,10 @@ If `verified-rc-bundle` expires (> 30 days) or a CVE review window expires, prom
 
 ### Verifying a Published Release Image
 
-Once a public release digest is published, verify its signature and provenance before deploying:
+Verify the signature and provenance of the published `v1.0.0` release image before deploying:
 
 ```bash
-export IMAGE_REF="ghcr.io/idsiaducki/sas-ram-mcp@sha256:<PUBLISHED_SHA256_DIGEST>"
+export IMAGE_REF="ghcr.io/idsiaducki/sas-ram-mcp@sha256:068267626326da3f5653606e5d41c8f1e90d572c80df852ed0dd2de57e29e184"
 
 cosign verify "${IMAGE_REF}" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \

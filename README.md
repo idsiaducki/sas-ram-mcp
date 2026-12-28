@@ -77,11 +77,12 @@ You can also invoke it as `.venv/bin/python -m sas_ram_mcp`. See [examples/READM
 
 ### Container Image (GHCR)
 
-Public container images are prepared for distribution via GitHub Container Registry using immutable `@sha256:` digests (never `:latest`) via the manual, clearance-gated [release workflow](.github/workflows/release-ghcr.yml) (see [docs/ci-cd-security.md](docs/ci-cd-security.md) for CI gates, SBOM/provenance attestations, and Cosign signature verification):
+Public container images are distributed via GitHub Container Registry using immutable `@sha256:` digests (never `:latest` or mutable tags) via the manual, clearance-gated [release workflow](.github/workflows/release-ghcr.yml) (see [docs/ci-cd-security.md](docs/ci-cd-security.md) for CI gates, SBOM/provenance attestations, and Cosign signature verification):
 
 - **Repository**: `https://github.com/idsiaducki/sas-ram-mcp`
+- **GitHub Release (`v1.0.0`)**: `https://github.com/idsiaducki/sas-ram-mcp/releases/tag/v1.0.0`
 - **Container Registry**: `ghcr.io/idsiaducki/sas-ram-mcp`
-- **Immutable Reference Format**: `ghcr.io/idsiaducki/sas-ram-mcp@sha256:<PUBLISHED_SHA256_DIGEST>` *(no public image is published until public-release clearance is granted; obtain the exact digest from an approved GitHub Release once available, or build locally with `docker build -t sas-ram-mcp:local .`)*
+- **Immutable Image Reference (`v1.0.0`)**: `ghcr.io/idsiaducki/sas-ram-mcp@sha256:068267626326da3f5653606e5d41c8f1e90d572c80df852ed0dd2de57e29e184` *(always deploy by exact `@sha256:` digest — never `:latest` — or build locally with `docker build -t sas-ram-mcp:local .`)*
 
 ### Remote Streamable HTTP
 

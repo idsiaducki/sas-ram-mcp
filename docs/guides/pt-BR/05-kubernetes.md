@@ -52,7 +52,11 @@ kubectl get namespace "<NAMESPACE>"
 
 ## 3. Preparar a imagem de contêiner por digest imutável
 
-Implante o MCPRAM sempre usando um digest `@sha256:` imutável (`<IMAGE_DIGEST>`), nunca `:latest` nem tag mutável. As imagens públicas de contêiner são publicadas no GitHub Container Registry (`ghcr.io/idsiaducki/sas-ram-mcp@sha256:<PUBLISHED_SHA256_DIGEST>` assim que uma release aprovada estiver disponível).
+Implante o MCPRAM sempre usando um digest `@sha256:` imutável (`<IMAGE_DIGEST>`), nunca `:latest` nem tag mutável. A imagem pública de contêiner `v1.0.0` está disponível no GitHub Container Registry (`https://github.com/idsiaducki/sas-ram-mcp/releases/tag/v1.0.0`):
+
+```bash
+export IMAGE_REF="ghcr.io/idsiaducki/sas-ram-mcp@sha256:068267626326da3f5653606e5d41c8f1e90d572c80df852ed0dd2de57e29e184"
+```
 
 Para construir localmente a partir do `Dockerfile` do repositório (que fixa `python:3.12-slim-trixie` por digest e instala pacotes verificados por hash de `requirements.lock`):
 

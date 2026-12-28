@@ -4,11 +4,12 @@ Deploy MCPRAM as a shared remote Streamable HTTP server on Kubernetes with FastM
 
 ## Container Distribution (GHCR)
 
-Public MCPRAM container images are prepared for distribution via GitHub Container Registry (GHCR) using immutable `@sha256:` digests (see [docs/ci-cd-security.md](../ci-cd-security.md) for release approval gates, SBOM/provenance, and Cosign signature verification):
+Public MCPRAM container images are distributed via GitHub Container Registry (GHCR) using immutable `@sha256:` digests (see [docs/ci-cd-security.md](../ci-cd-security.md) for release approval gates, SBOM/provenance, and Cosign signature verification):
 
 - **Source Repository**: `https://github.com/idsiaducki/sas-ram-mcp`
+- **GitHub Release (`v1.0.0`)**: `https://github.com/idsiaducki/sas-ram-mcp/releases/tag/v1.0.0`
 - **Container Registry**: `ghcr.io/idsiaducki/sas-ram-mcp`
-- **Immutable Image Reference**: `ghcr.io/idsiaducki/sas-ram-mcp@sha256:<PUBLISHED_SHA256_DIGEST>` *(placeholder until the first cleared GitHub Release is published; replace with the exact 64-character lowercase SHA-256 digest from an approved release and never deploy `:latest` or mutable tags)*
+- **Immutable Image Reference (`v1.0.0`)**: `ghcr.io/idsiaducki/sas-ram-mcp@sha256:068267626326da3f5653606e5d41c8f1e90d572c80df852ed0dd2de57e29e184` *(always deploy the exact 64-character lowercase SHA-256 digest from an approved release and never deploy `:latest` or mutable tags)*
 
 ## Authentication & Operating Modes
 
@@ -32,10 +33,10 @@ git clone https://github.com/idsiaducki/sas-ram-mcp.git && cd sas-ram-mcp
 ```
 
 ```bash
-export KUBECONFIG="/path/to/kubeconfig"
+export KUBECONFIG="/tmp/<YourEnvironment-kubeConfig.txt>"
 export NS="viya"
 export VIYA_HOST="<VIYA_HOST>"
-export IMAGE_REF="ghcr.io/idsiaducki/sas-ram-mcp@sha256:<PUBLISHED_SHA256_DIGEST>"
+export IMAGE_REF="ghcr.io/idsiaducki/sas-ram-mcp@sha256:068267626326da3f5653606e5d41c8f1e90d572c80df852ed0dd2de57e29e184"
 export ENABLE_WRITE="false"
 ```
 
@@ -133,7 +134,7 @@ Add this entry to your MCP client configuration (replace `<VIYA_HOST>`):
 
 | Issue | Likely Cause | Action |
 | --- | --- | --- |
-| `ImagePullBackOff` on pod | Cluster cannot reach `ghcr.io` or placeholder digest not replaced | Confirm cluster egress/registry access to `ghcr.io/idsiaducki/sas-ram-mcp` (or your mirrored registry) and verify the exact `@sha256:` digest; never use `:latest`. |
+| `ImagePullBackOff` on pod | Cluster cannot reach `ghcr.io` or invalid image digest | Confirm cluster egress/registry access to `ghcr.io/idsiaducki/sas-ram-mcp` (or your mirrored registry) and verify the exact `@sha256:` digest; never use `:latest`. |
 | `FQDN mismatch` in dry-run | `KUBECONFIG` points to a different cluster than `VIYA_HOST` | Verify `KUBECONFIG` and `VIYA_HOST` before retrying. |
 | OAuth login fails with unknown client | Public SASLogon client `sas-ram-mcp` not registered | Have a SAS Viya admin run Step 3 once with `SAS_ADMIN_TOKEN` and `--register-oauth-client`. |
 | `"Client Not Registered"` in `mcp-remote` | Signing key rotated or OAuth PVC reset | Clear local client cache (`rm -rf ~/.mcp-auth`) and reconnect. |

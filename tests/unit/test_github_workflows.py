@@ -125,6 +125,7 @@ def test_release_workflow_manual_only_clearance_gated_and_same_artifact_promotio
     inputs = triggers["workflow_dispatch"]["inputs"]
     assert "release_tag" in inputs
     assert "rc_run_id" in inputs
+    assert "approval_mode" in inputs
     assert "authorize_release" in inputs
 
     # Zero default workflow permissions; strictly scoped per job
@@ -132,7 +133,7 @@ def test_release_workflow_manual_only_clearance_gated_and_same_artifact_promotio
 
     # Release concurrency serializes per ref without cancelling in-progress publication
     conc = wf["concurrency"]
-    assert conc["group"] == "release-ghcr-${{ github.ref }}"
+    assert conc["group"] == "release-ghcr-${{ inputs.release_tag || github.ref }}"
     assert conc["cancel-in-progress"] is False
 
     jobs = wf["jobs"]
@@ -155,10 +156,12 @@ def test_release_workflow_manual_only_clearance_gated_and_same_artifact_promotio
     }
     verify_script = "\n".join(str(s.get("run", "")) for s in verify_job["steps"])
     assert "PUBLISH-GHCR-RELEASE" in verify_script
-    assert 'REF_TYPE}" != "tag"' in verify_script
+    assert "PUBLISH-GHCR-MAINTAINER-APPROVED" in verify_script
+    assert 'REF_TYPE}" = "tag"' in verify_script
     assert "evaluate_container_vulnerabilities.py" in verify_script
     assert "validate_vex_clearance.py" in verify_script
     assert "--mode public-release" in verify_script
+    assert "--approval-mode" in verify_script
     assert "--expected-rc-run-id" in verify_script
     assert "--approval-evidence" in verify_script
     assert "--rc-origin" in verify_script
@@ -166,6 +169,7 @@ def test_release_workflow_manual_only_clearance_gated_and_same_artifact_promotio
     assert "--image-tar" in verify_script
     assert "verify_rc_run_origin" in verify_script
     assert "evaluate_github_approval_evidence" in verify_script
+    assert "evaluate_github_maintainer_approval_evidence" in verify_script
     assert "sha256sum -c _build/image.tar.sha256" in verify_script
 
     # RC origin verification must run BEFORE actions/download-artifact

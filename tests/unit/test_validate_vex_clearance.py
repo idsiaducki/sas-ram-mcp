@@ -1036,3 +1036,125 @@ def test_evaluate_github_approval_evidence_handles_merge_squash_rebase_and_rejec
         _run_eval(prs=[], commit_data=signed_commit, source_author="sec-reviewer")
     with pytest.raises(_validator_mod.VexValidationError):
         _run_eval(prs=[], commit_data=signed_commit, dispatcher="sec-reviewer")
+
+
+def test_maintainer_approved_mode_explicit_risk_acceptance_and_strict_separation(
+    tmp_path: Path,
+) -> None:
+    """Maintainer-approved mode works only with explicit risk acceptance and verified commit,
+    and can NEVER masquerade as independent review."""
+    bundle = _make_bound_distroless_bundle(
+        tmp_path,
+        approval_state="MAINTAINER_RISK_ACCEPTED_RELEASE",
+        granted=True,
+        reviewer_identity=None,
+        decision=None,
+        decision_date=None,
+        granted_date="2026-12-28",
+        granted_by_role="project maintainer",
+    )
+    clearance = json.loads(bundle["clearance"].read_text(encoding="utf-8"))
+    clearance["independent_review"]["required"] = False
+    clearance["maintainer_approval"] = {
+        "approved": True,
+        "maintainer_identity": "idsiaducki",
+        "approved_date": "2026-12-28",
+        "explicit_risk_acceptance": True,
+        "risk_acceptance_statement": (
+            "Maintainer explicitly accepts bounded risk for CVE-2026-146838 through 2027-01-27."
+        ),
+    }
+    bundle["clearance"].write_text(json.dumps(clearance, indent=2) + "\n", encoding="utf-8")
+
+    # Verified maintainer commit evidence from GitHub API
+    commit_sha = "a" * 40
+    maint_commit = {
+        "sha": commit_sha,
+        "author": {"login": "idsiaducki"},
+        "commit": {"verification": {"verified": True}},
+        "files": [
+            {"filename": f"approvals/{TEST_TAG}/clearance.json"},
+            {"filename": f"approvals/{TEST_TAG}/openvex.json"},
+        ],
+    }
+    ev = _validator_mod.evaluate_github_maintainer_approval_evidence(
+        release_tag=TEST_TAG,
+        approval_branch="release-approvals",
+        approval_commit_sha=commit_sha,
+        approval_branch_head=commit_sha,
+        release_dispatcher="idsiaducki",
+        approval_commit_data=maint_commit,
+    )
+    assert ev["verification_method"] == "github_verified_maintainer_commit"
+    assert ev["independent_review_performed"] is False
+    bundle["evidence"].write_text(json.dumps(ev, indent=2) + "\n", encoding="utf-8")
+
+    # 1. Passes in maintainer-approved mode with transparent output
+    cmd_maint = [
+        sys.executable,
+        str(VALIDATOR),
+        "--vex",
+        str(bundle["vex"]),
+        "--trivy",
+        str(bundle["trivy"]),
+        "--sbom",
+        str(bundle["sbom"]),
+        "--provenance",
+        str(bundle["provenance"]),
+        "--clearance",
+        str(bundle["clearance"]),
+        "--policy",
+        str(bundle["policy"]),
+        "--mode",
+        "public-release",
+        "--approval-mode",
+        "maintainer-approved",
+        "--expected-commit",
+        TEST_COMMIT,
+        "--expected-tag",
+        TEST_TAG,
+        "--expected-rc-run-id",
+        TEST_RC_RUN_ID,
+        "--rc-origin",
+        str(bundle["rc_origin"]),
+        "--rc-manifest",
+        str(bundle["rc_manifest"]),
+        "--image-tar",
+        str(bundle["image_tar"]),
+        "--approval-evidence",
+        str(bundle["evidence"]),
+        "--today",
+        "2026-12-28",
+    ]
+    res_ok = subprocess.run(cmd_maint, capture_output=True, text=True, check=False)
+    assert res_ok.returncode == 0, res_ok.stderr
+    assert "APPROVAL_MODE=maintainer-approved" in res_ok.stdout
+    assert "INDEPENDENT_REVIEW=NOT_PERFORMED_MAINTAINER_APPROVED" in res_ok.stdout
+    assert "PUBLIC_RELEASE_GATE=PASS" in res_ok.stdout
+
+    # 2. Same maintainer approval MUST FAIL CLOSED in independent-review mode
+    cmd_ind = [c if c != "maintainer-approved" else "independent-review" for c in cmd_maint]
+    res_ind = subprocess.run(cmd_ind, capture_output=True, text=True, check=False)
+    assert res_ind.returncode == 1
+    assert "PUBLIC_RELEASE_GATE=BLOCKED" in res_ind.stdout
+
+    # 3. Unsigned maintainer commit fails closed
+    unsigned = copy.deepcopy(maint_commit)
+    unsigned["commit"]["verification"]["verified"] = False
+    with pytest.raises(_validator_mod.VexValidationError, match="GitHub-verified signature"):
+        _validator_mod.evaluate_github_maintainer_approval_evidence(
+            release_tag=TEST_TAG,
+            approval_branch="release-approvals",
+            approval_commit_sha=commit_sha,
+            approval_branch_head=commit_sha,
+            release_dispatcher="idsiaducki",
+            approval_commit_data=unsigned,
+        )
+
+    # 4. Claiming independent_review.decision='approved' inside maintainer state fails closed
+    bad_claim = copy.deepcopy(clearance)
+    bad_claim["independent_review"]["decision"] = "approved"
+    bundle["clearance"].write_text(json.dumps(bad_claim, indent=2) + "\n", encoding="utf-8")
+    res_bad_claim = subprocess.run(cmd_maint, capture_output=True, text=True, check=False)
+    assert res_bad_claim.returncode == 1
+    assert "must never claim" in res_bad_claim.stderr

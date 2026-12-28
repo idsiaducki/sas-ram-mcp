@@ -44,7 +44,14 @@ SEMVER_TAG_RE = re.compile(r"^v\d+\.\d+\.\d+$")
 RUN_ID_RE = re.compile(r"^[1-9]\d*$")
 APPROVED_REPOSITORY = "idsiaducki/sas-ram-mcp"
 APPROVED_RC_WORKFLOW_PATH = ".github/workflows/prepare-release-candidate.yml"
-ALLOWED_APPROVAL_METHODS = frozenset({"github_pr_review", "github_verified_signed_commit"})
+ALLOWED_APPROVAL_METHODS = frozenset(
+    {
+        "github_pr_review",
+        "github_verified_signed_commit",
+        "github_verified_maintainer_commit",
+    }
+)
+ALLOWED_APPROVAL_MODES = frozenset({"independent-review", "maintainer-approved"})
 EFFECTIVE_REVIEW_STATES = frozenset({"APPROVED", "CHANGES_REQUESTED", "DISMISSED"})
 
 ALLOWED_STATUSES = frozenset({"not_affected", "affected"})
@@ -60,6 +67,7 @@ ALLOWED_APPROVAL_STATES = frozenset(
         "READY_FOR_INDEPENDENT_REVIEW",
         "INDEPENDENT_REVIEW_APPROVED",
         "PUBLIC_RELEASE_CLEARANCE_GRANTED",
+        "MAINTAINER_RISK_ACCEPTED_RELEASE",
         "REJECTED",
     }
 )
@@ -108,6 +116,7 @@ class ClearanceSummary:
     expiry_status: str
     independent_review_status: str
     reviewer_identity: str | None
+    maintainer_identity: str | None
     public_clearance_granted: bool
     artifact_source_commit: str
     assessment_repository_commit: str
@@ -754,6 +763,36 @@ def validate_clearance_metadata(
                 "PUBLIC_RELEASE_CLEARANCE_GRANTED requires non-null granted_by_role."
             )
         ind_status = "APPROVED"
+    elif approval_state == "MAINTAINER_RISK_ACCEPTED_RELEASE":
+        if ind_decision == "approved":
+            raise VexValidationError(
+                "MAINTAINER_RISK_ACCEPTED_RELEASE must never claim "
+                "independent_review.decision='approved'."
+            )
+        maint = clearance_data.get("maintainer_approval")
+        if not isinstance(maint, dict):
+            raise VexValidationError(
+                "MAINTAINER_RISK_ACCEPTED_RELEASE requires 'maintainer_approval' object."
+            )
+        if maint.get("approved") is not True:
+            raise VexValidationError(
+                "MAINTAINER_RISK_ACCEPTED_RELEASE requires maintainer_approval.approved=true."
+            )
+        _require_non_empty_str(maint, "maintainer_identity", "maintainer_approval")
+        _require_iso_date(maint, "approved_date", "maintainer_approval")
+        if maint.get("explicit_risk_acceptance") is not True:
+            raise VexValidationError(
+                "MAINTAINER_RISK_ACCEPTED_RELEASE requires "
+                "maintainer_approval.explicit_risk_acceptance=true."
+            )
+        _require_non_empty_str(maint, "risk_acceptance_statement", "maintainer_approval")
+        if not pub_granted:
+            raise VexValidationError(
+                "MAINTAINER_RISK_ACCEPTED_RELEASE requires public_release_clearance.granted=true."
+            )
+        _require_iso_date(pub, "granted_date", "public_release_clearance")
+        _require_non_empty_str(pub, "granted_by_role", "public_release_clearance")
+        ind_status = "NOT_PERFORMED_MAINTAINER_APPROVED"
     else:  # REJECTED
         if pub_granted:
             raise VexValidationError(
@@ -781,6 +820,11 @@ def validate_clearance_metadata(
     reviewer_identity = (
         raw_rev_id.strip() if isinstance(raw_rev_id, str) and raw_rev_id.strip() else None
     )
+    maint_obj = clearance_data.get("maintainer_approval")
+    raw_maint_id = maint_obj.get("maintainer_identity") if isinstance(maint_obj, dict) else None
+    maintainer_identity = (
+        raw_maint_id.strip() if isinstance(raw_maint_id, str) and raw_maint_id.strip() else None
+    )
     return ClearanceSummary(
         release=release_tag,
         approval_state=approval_state,
@@ -789,6 +833,7 @@ def validate_clearance_metadata(
         expiry_status=expiry_status,
         independent_review_status=ind_status,
         reviewer_identity=reviewer_identity,
+        maintainer_identity=maintainer_identity,
         public_clearance_granted=pub_granted,
         artifact_source_commit=artifact_commit,
         assessment_repository_commit=assessment_commit,
@@ -1189,11 +1234,85 @@ def evaluate_github_approval_evidence(
     )
 
 
+def evaluate_github_maintainer_approval_evidence(
+    *,
+    release_tag: str,
+    approval_branch: str,
+    approval_commit_sha: str,
+    approval_branch_head: str,
+    release_dispatcher: str,
+    approval_commit_data: dict[str, Any],
+) -> dict[str, Any]:
+    """Verify explicit GitHub-authenticated maintainer commit on release-approvals."""
+    if approval_branch != "release-approvals":
+        raise VexValidationError(f"Unsupported approval branch: {approval_branch!r}")
+    if not GIT_SHA_RE.match(approval_commit_sha) or not GIT_SHA_RE.match(approval_branch_head):
+        raise VexValidationError("Invalid approval commit or branch head SHA.")
+    if not release_dispatcher.strip():
+        raise VexValidationError("Unverifiable release workflow dispatcher identity.")
+
+    api_commit_sha = str(approval_commit_data.get("sha") or "").strip()
+    if api_commit_sha != approval_commit_sha:
+        raise VexValidationError(
+            f"Approval commit SHA mismatch: expected {approval_commit_sha!r}, "
+            f"got {api_commit_sha!r}."
+        )
+    commit_obj = approval_commit_data.get("commit") or {}
+    verification = commit_obj.get("verification") or {}
+    if verification.get("verified") is not True:
+        raise VexValidationError(
+            "Maintainer approval commit must have a GitHub-verified signature."
+        )
+    gh_author = str((approval_commit_data.get("author") or {}).get("login") or "").strip()
+    if not gh_author:
+        raise VexValidationError("Maintainer approval commit lacks verified GitHub author login.")
+    if gh_author.lower() != release_dispatcher.strip().lower():
+        raise VexValidationError(
+            f"Maintainer identity mismatch: commit author ({gh_author!r}) != "
+            f"release dispatcher ({release_dispatcher!r})."
+        )
+
+    expected_files = {
+        f"approvals/{release_tag}/clearance.json",
+        f"approvals/{release_tag}/openvex.json",
+    }
+    commit_files = sorted(
+        {
+            str(f.get("filename") or "").strip()
+            for f in (approval_commit_data.get("files") or [])
+            if isinstance(f, dict) and f.get("filename")
+        }
+    )
+    if not expected_files.issubset(set(commit_files)):
+        raise VexValidationError(
+            f"Maintainer approval commit missing required approval files: "
+            f"{sorted(expected_files - set(commit_files))}"
+        )
+
+    return {
+        "schema_version": 1,
+        "verification_method": "github_verified_maintainer_commit",
+        "verified": True,
+        "independent_review_performed": False,
+        "approval_branch": approval_branch,
+        "approval_branch_head": approval_branch_head,
+        "approval_commit_sha": approval_commit_sha,
+        "verified_maintainer": gh_author,
+        "release_dispatcher": release_dispatcher.strip(),
+        "signature_verified": True,
+        "reviewed_files": commit_files,
+    }
+
+
 def validate_approval_evidence(
     evidence_data: Any,
     clearance_summary: ClearanceSummary,
+    *,
+    approval_mode: str = "independent-review",
 ) -> None:
-    """Verify trusted GitHub PR review or verified signed commit evidence (not JSON alone)."""
+    """Verify trusted GitHub PR/signed-commit independent review or verified maintainer commit."""
+    if approval_mode not in ALLOWED_APPROVAL_MODES:
+        raise VexValidationError(f"Unsupported approval_mode: {approval_mode!r}")
     if not isinstance(evidence_data, dict):
         raise VexValidationError("Approval evidence root must be a JSON object.")
     if evidence_data.get("schema_version") != 1:
@@ -1215,61 +1334,94 @@ def validate_approval_evidence(
     if not GIT_SHA_RE.match(commit_sha):
         raise VexValidationError(f"Invalid approval_commit_sha: {commit_sha!r}")
 
-    verified_reviewer = _require_non_empty_str(
-        evidence_data, "verified_reviewer", "approval_evidence"
-    )
-    submitter = _require_non_empty_str(evidence_data, "submitter", "approval_evidence")
-    source_author = evidence_data.get("source_commit_author")
-    dispatcher = evidence_data.get("release_dispatcher")
-    disallowed = {submitter.lower()}
-    if isinstance(source_author, str) and source_author.strip():
-        disallowed.add(source_author.strip().lower())
-    if isinstance(dispatcher, str) and dispatcher.strip():
-        disallowed.add(dispatcher.strip().lower())
-    if verified_reviewer.lower() in disallowed:
-        raise VexValidationError(
-            "Self-approval rejected: verified_reviewer must differ from submitter, "
-            "source_commit_author, and release_dispatcher."
+    if approval_mode == "maintainer-approved":
+        if method != "github_verified_maintainer_commit":
+            raise VexValidationError(
+                "Maintainer-approved mode requires verification_method="
+                "'github_verified_maintainer_commit'."
+            )
+        if evidence_data.get("independent_review_performed") is not False:
+            raise VexValidationError(
+                "Maintainer approval evidence must explicitly set "
+                "'independent_review_performed': false."
+            )
+        if evidence_data.get("signature_verified") is not True:
+            raise VexValidationError(
+                "Maintainer approval evidence requires signature_verified=true."
+            )
+        verified_maint = _require_non_empty_str(
+            evidence_data, "verified_maintainer", "approval_evidence"
         )
-    if (
-        clearance_summary.reviewer_identity is None
-        or verified_reviewer != clearance_summary.reviewer_identity
-    ):
-        raise VexValidationError(
-            "Untrusted reviewer identity: approval evidence verified_reviewer "
-            f"({verified_reviewer!r}) does not match clearance reviewer_identity "
-            f"({clearance_summary.reviewer_identity!r})."
+        if (
+            clearance_summary.maintainer_identity is None
+            or verified_maint != clearance_summary.maintainer_identity
+        ):
+            raise VexValidationError(
+                f"Maintainer identity mismatch: evidence ({verified_maint!r}) != "
+                f"clearance maintainer_identity ({clearance_summary.maintainer_identity!r})."
+            )
+    else:
+        if method == "github_verified_maintainer_commit":
+            raise VexValidationError(
+                "Maintainer approval evidence cannot satisfy independent-review mode."
+            )
+        verified_reviewer = _require_non_empty_str(
+            evidence_data, "verified_reviewer", "approval_evidence"
         )
+        submitter = _require_non_empty_str(evidence_data, "submitter", "approval_evidence")
+        source_author = evidence_data.get("source_commit_author")
+        dispatcher = evidence_data.get("release_dispatcher")
+        disallowed = {submitter.lower()}
+        if isinstance(source_author, str) and source_author.strip():
+            disallowed.add(source_author.strip().lower())
+        if isinstance(dispatcher, str) and dispatcher.strip():
+            disallowed.add(dispatcher.strip().lower())
+        if verified_reviewer.lower() in disallowed:
+            raise VexValidationError(
+                "Self-approval rejected: verified_reviewer must differ from submitter, "
+                "source_commit_author, and release_dispatcher."
+            )
+        if (
+            clearance_summary.reviewer_identity is None
+            or verified_reviewer != clearance_summary.reviewer_identity
+        ):
+            raise VexValidationError(
+                "Untrusted reviewer identity: approval evidence verified_reviewer "
+                f"({verified_reviewer!r}) does not match clearance reviewer_identity "
+                f"({clearance_summary.reviewer_identity!r})."
+            )
 
-    if method == "github_pr_review":
-        if evidence_data.get("approval_state") != "APPROVED":
-            raise VexValidationError(
-                "GitHub PR review approval evidence requires approval_state='APPROVED'."
+        if method == "github_pr_review":
+            if evidence_data.get("approval_state") != "APPROVED":
+                raise VexValidationError(
+                    "GitHub PR review approval evidence requires approval_state='APPROVED'."
+                )
+            if evidence_data.get("pr_merged") is not True:
+                raise VexValidationError(
+                    "GitHub PR review approval evidence requires pr_merged=true."
+                )
+            pr_head = _require_non_empty_str(evidence_data, "pr_head_sha", "approval_evidence")
+            rev_commit = _require_non_empty_str(
+                evidence_data, "reviewed_commit_sha", "approval_evidence"
             )
-        if evidence_data.get("pr_merged") is not True:
-            raise VexValidationError("GitHub PR review approval evidence requires pr_merged=true.")
-        pr_head = _require_non_empty_str(evidence_data, "pr_head_sha", "approval_evidence")
-        rev_commit = _require_non_empty_str(
-            evidence_data, "reviewed_commit_sha", "approval_evidence"
-        )
-        if rev_commit != pr_head:
+            if rev_commit != pr_head:
+                raise VexValidationError(
+                    f"Stale PR review rejected: reviewed_commit_sha ({rev_commit}) != "
+                    f"pr_head_sha ({pr_head})."
+                )
+            merge_sha = evidence_data.get("merge_commit_sha")
+            if commit_sha not in {pr_head, merge_sha}:
+                raise VexValidationError(
+                    f"Approval commit ({commit_sha}) is not linked to PR head ({pr_head}) "
+                    f"or merge commit ({merge_sha})."
+                )
+        elif (
+            method == "github_verified_signed_commit"
+            and evidence_data.get("signature_verified") is not True
+        ):
             raise VexValidationError(
-                f"Stale PR review rejected: reviewed_commit_sha ({rev_commit}) != "
-                f"pr_head_sha ({pr_head})."
+                "Signed commit approval evidence requires signature_verified=true."
             )
-        merge_sha = evidence_data.get("merge_commit_sha")
-        if commit_sha not in {pr_head, merge_sha}:
-            raise VexValidationError(
-                f"Approval commit ({commit_sha}) is not linked to PR head ({pr_head}) "
-                f"or merge commit ({merge_sha})."
-            )
-    elif (
-        method == "github_verified_signed_commit"
-        and evidence_data.get("signature_verified") is not True
-    ):
-        raise VexValidationError(
-            "Signed commit approval evidence requires signature_verified=true."
-        )
 
     reviewed_files = evidence_data.get("reviewed_files")
     if not isinstance(reviewed_files, list) or not reviewed_files:
@@ -1452,6 +1604,12 @@ def main(argv: list[str] | None = None) -> int:
         help=f"Expected GitHub repository full name (default: {APPROVED_REPOSITORY}).",
     )
     parser.add_argument(
+        "--approval-mode",
+        choices=("independent-review", "maintainer-approved"),
+        default="independent-review",
+        help="Approval governance mode (default: independent-review).",
+    )
+    parser.add_argument(
         "--today",
         default=None,
         help="Optional ISO date (YYYY-MM-DD) override for deterministic expiry checks.",
@@ -1537,15 +1695,20 @@ def main(argv: list[str] | None = None) -> int:
         )
         policy_data = load_json(args.policy)
         validate_policy_reconciliation(policy_data, vex_summary, clearance_summary, eval_date)
+        expected_granted_state = (
+            "MAINTAINER_RISK_ACCEPTED_RELEASE"
+            if args.approval_mode == "maintainer-approved"
+            else "PUBLIC_RELEASE_CLEARANCE_GRANTED"
+        )
         if args.mode == "public-release":
             if (
-                clearance_summary.approval_state == "PUBLIC_RELEASE_CLEARANCE_GRANTED"
+                clearance_summary.approval_state == expected_granted_state
                 and clearance_summary.public_clearance_granted
             ):
                 if args.approval_evidence is None:
                     raise VexValidationError(
                         "Missing --approval-evidence: JSON clearance alone cannot prove "
-                        "independent review in public-release mode."
+                        "release approval in public-release mode."
                     )
                 if args.rc_origin is None:
                     raise VexValidationError(
@@ -1587,7 +1750,11 @@ def main(argv: list[str] | None = None) -> int:
                     require_clearance_manifest_hash=True,
                 )
                 evidence_data = load_json(args.approval_evidence)
-                validate_approval_evidence(evidence_data, clearance_summary)
+                validate_approval_evidence(
+                    evidence_data,
+                    clearance_summary,
+                    approval_mode=args.approval_mode,
+                )
         else:
             if args.rc_origin is not None:
                 resolved_commit = args.expected_commit or clearance_summary.artifact_source_commit
@@ -1624,7 +1791,11 @@ def main(argv: list[str] | None = None) -> int:
                 )
             if args.approval_evidence is not None:
                 evidence_data = load_json(args.approval_evidence)
-                validate_approval_evidence(evidence_data, clearance_summary)
+                validate_approval_evidence(
+                    evidence_data,
+                    clearance_summary,
+                    approval_mode=args.approval_mode,
+                )
     except VexValidationError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         print("VEX_VALIDATION=FAIL")
@@ -1635,6 +1806,7 @@ def main(argv: list[str] | None = None) -> int:
     base_lines = [
         "VEX_VALIDATION=PASS",
         "CLEARANCE_METADATA=PASS",
+        f"APPROVAL_MODE={args.approval_mode}",
         f"APPROVAL_STATE={clearance_summary.approval_state}",
         f"CLEARANCE_EXPIRY={clearance_summary.expiry_status}",
         f"INDEPENDENT_REVIEW={clearance_summary.independent_review_status}",
@@ -1646,15 +1818,16 @@ def main(argv: list[str] | None = None) -> int:
         print("\n".join(base_lines))
         return 0
 
-    # --mode public-release: fail closed unless formally granted
+    # --mode public-release: fail closed unless formally granted for the selected approval_mode
     if (
-        clearance_summary.approval_state != "PUBLIC_RELEASE_CLEARANCE_GRANTED"
+        clearance_summary.approval_state != expected_granted_state
         or not clearance_summary.public_clearance_granted
     ):
         base_lines.append("PUBLIC_RELEASE_GATE=BLOCKED")
         print("\n".join(base_lines))
         print(
             "ERROR: PUBLIC_RELEASE_CLEARANCE_NOT_GRANTED: "
+            f"approval_mode={args.approval_mode} "
             f"approval_state={clearance_summary.approval_state}",
             file=sys.stderr,
         )

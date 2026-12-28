@@ -11,15 +11,23 @@ on:
         description: "Workflow run ID of the approved Prepare Release Candidate run"
         required: true
         type: string
+      approval_mode:
+        description: "Governance mode: independent-review (default) or maintainer-approved (explicit risk acceptance)"
+        required: true
+        default: "independent-review"
+        type: choice
+        options:
+          - independent-review
+          - maintainer-approved
       authorize_release:
-        description: "Type PUBLISH-GHCR-RELEASE to explicitly authorize manual GHCR publication"
+        description: "Type PUBLISH-GHCR-RELEASE (independent-review) or PUBLISH-GHCR-MAINTAINER-APPROVED (maintainer-approved)"
         required: true
         type: string
 
 permissions: {}
 
 concurrency:
-  group: release-ghcr-${{ github.ref }}
+  group: release-ghcr-${{ inputs.release_tag || github.ref }}
   cancel-in-progress: false
 
 env:
@@ -52,30 +60,44 @@ jobs:
         env:
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
           INPUT_RC_RUN_ID: ${{ inputs.rc_run_id }}
+          INPUT_APPROVAL_MODE: ${{ inputs.approval_mode }}
           INPUT_AUTHORIZE: ${{ inputs.authorize_release }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
           REPO_NAME: ${{ github.repository }}
         run: |
           set -euo pipefail
-          if [ "${INPUT_AUTHORIZE}" != "PUBLISH-GHCR-RELEASE" ]; then
-            echo "ERROR: Explicit operator authorization phrase 'PUBLISH-GHCR-RELEASE' is required." >&2
+          if [ "${INPUT_APPROVAL_MODE}" = "independent-review" ]; then
+            if [ "${INPUT_AUTHORIZE}" != "PUBLISH-GHCR-RELEASE" ]; then
+              echo "ERROR: Explicit authorization phrase 'PUBLISH-GHCR-RELEASE' is required for independent-review mode." >&2
+              exit 1
+            fi
+          elif [ "${INPUT_APPROVAL_MODE}" = "maintainer-approved" ]; then
+            if [ "${INPUT_AUTHORIZE}" != "PUBLISH-GHCR-MAINTAINER-APPROVED" ]; then
+              echo "ERROR: Explicit authorization phrase 'PUBLISH-GHCR-MAINTAINER-APPROVED' is required for maintainer-approved mode." >&2
+              exit 1
+            fi
+          else
+            echo "ERROR: Unsupported approval_mode '${INPUT_APPROVAL_MODE}'." >&2
             exit 1
           fi
           if [ "${REPO_NAME}" != "${GHCR_REPOSITORY}" ]; then
             echo "ERROR: Refusing release from unexpected repository '${REPO_NAME}'." >&2
             exit 1
           fi
-          if [ "${REF_TYPE}" != "tag" ]; then
-            echo "ERROR: Release workflow must run on a protected semantic version tag ref (got ref_type='${REF_TYPE}')." >&2
-            exit 1
-          fi
           if ! printf '%s\n' "${INPUT_RELEASE_TAG}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
             echo "ERROR: release_tag must match semantic version 'vX.Y.Z' (never 'latest')." >&2
             exit 1
           fi
-          if [ "${REF_NAME}" != "${INPUT_RELEASE_TAG}" ]; then
-            echo "ERROR: Checked-out tag '${REF_NAME}' does not match release_tag '${INPUT_RELEASE_TAG}'." >&2
+          if [ "${REF_TYPE}" = "tag" ]; then
+            if [ "${REF_NAME}" != "${INPUT_RELEASE_TAG}" ]; then
+              echo "ERROR: Checked-out tag '${REF_NAME}' does not match release_tag '${INPUT_RELEASE_TAG}'." >&2
+              exit 1
+            fi
+          elif [ "${REF_TYPE}" = "branch" ] && [ "${REF_NAME}" = "main" ]; then
+            echo "OK: Dispatching promotion workflow from main for frozen tag '${INPUT_RELEASE_TAG}'."
+          else
+            echo "ERROR: Release workflow must run on tag '${INPUT_RELEASE_TAG}' or branch 'main' (got ${REF_TYPE}/${REF_NAME})." >&2
             exit 1
           fi
           if ! printf '%s\n' "${INPUT_RC_RUN_ID}" | grep -Eq '^[1-9][0-9]*$'; then
@@ -83,17 +105,30 @@ jobs:
             exit 1
           fi
 
-      - name: Checkout frozen tagged release commit
+      - name: Checkout workflow ref (with tags to resolve frozen release tag commit)
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          fetch-depth: 0
 
-      - name: Verify checked-out commit matches frozen tag target
+      - name: Resolve exact frozen release tag commit SHA (never moves tag)
+        id: tag_ref
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          REF_TYPE: ${{ github.ref_type }}
         run: |
           set -euo pipefail
-          HEAD_SHA="$(git rev-parse HEAD)"
-          if [ "${HEAD_SHA}" != "${GITHUB_SHA}" ]; then
-            echo "ERROR: Checked-out HEAD (${HEAD_SHA}) does not match GITHUB_SHA (${GITHUB_SHA})." >&2
+          git fetch --no-tags origin "refs/tags/${INPUT_RELEASE_TAG}:refs/tags/${INPUT_RELEASE_TAG}"
+          FROZEN_SHA="$(git rev-list -n 1 "refs/tags/${INPUT_RELEASE_TAG}")"
+          if ! printf '%s\n' "${FROZEN_SHA}" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "ERROR: Failed to resolve frozen tag commit for '${INPUT_RELEASE_TAG}'." >&2
             exit 1
           fi
+          if [ "${REF_TYPE}" = "tag" ] && [ "${FROZEN_SHA}" != "${GITHUB_SHA}" ]; then
+            echo "ERROR: Tag commit (${FROZEN_SHA}) does not match GITHUB_SHA (${GITHUB_SHA})." >&2
+            exit 1
+          fi
+          echo "frozen_commit_sha=${FROZEN_SHA}" >> "${GITHUB_OUTPUT}"
+          echo "OK: Resolved frozen tag '${INPUT_RELEASE_TAG}' -> ${FROZEN_SHA}"
 
       - name: Checkout independent release-approvals branch
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
@@ -112,6 +147,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
           INPUT_RC_RUN_ID: ${{ inputs.rc_run_id }}
+          FROZEN_COMMIT_SHA: ${{ steps.tag_ref.outputs.frozen_commit_sha }}
           REPO_NAME: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -125,7 +161,7 @@ jobs:
           verified = verify_rc_run_origin(
               run_data,
               expected_repo=os.environ["GHCR_REPOSITORY"],
-              expected_commit=os.environ["GITHUB_SHA"],
+              expected_commit=os.environ["FROZEN_COMMIT_SHA"],
               expected_tag=os.environ["INPUT_RELEASE_TAG"],
               expected_rc_run_id=os.environ["INPUT_RC_RUN_ID"],
           )
@@ -143,10 +179,12 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           run-id: ${{ inputs.rc_run_id }}
 
-      - name: Collect trusted GitHub reviewer verification evidence (merged PR review or verified signed commit)
+      - name: Collect trusted GitHub approval evidence (independent review or verified maintainer commit)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_APPROVAL_MODE: ${{ inputs.approval_mode }}
+          FROZEN_COMMIT_SHA: ${{ steps.tag_ref.outputs.frozen_commit_sha }}
           REPO_NAME: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -160,50 +198,66 @@ jobs:
           python3 - "${APPROVAL_COMMIT}" "${APPROVAL_BRANCH_HEAD}" "${INPUT_RELEASE_TAG}" "${REPO_NAME}" <<'PY'
           import json, os, pathlib, subprocess, sys
           sys.path.insert(0, "scripts/ci")
-          from validate_vex_clearance import evaluate_github_approval_evidence
+          from validate_vex_clearance import (
+              evaluate_github_approval_evidence,
+              evaluate_github_maintainer_approval_evidence,
+          )
 
           approval_commit, branch_head, release_tag, repo_name = sys.argv[1:5]
-          source_commit_data = json.loads(subprocess.check_output(
-              ["gh", "api", f"repos/{repo_name}/commits/{os.environ['GITHUB_SHA']}"], text=True
-          ))
-          source_author = str((source_commit_data.get("author") or {}).get("login") or "").strip()
+          approval_mode = os.environ["INPUT_APPROVAL_MODE"]
           approval_commit_data = json.loads(subprocess.check_output(
               ["gh", "api", f"repos/{repo_name}/commits/{approval_commit}"], text=True
           ))
-          prs_data = json.loads(subprocess.check_output(
-              ["gh", "api", f"repos/{repo_name}/commits/{approval_commit}/pulls"], text=True
-          ))
-          pr_reviews_by_number = {}
-          pr_files_by_number = {}
-          for pr in prs_data:
-              if not isinstance(pr, dict) or not isinstance(pr.get("number"), int):
-                  continue
-              if (pr.get("base") or {}).get("ref") != os.environ["APPROVAL_BRANCH"]:
-                  continue
-              pr_num = pr["number"]
-              pr_reviews_by_number[pr_num] = json.loads(subprocess.check_output(
-                  ["gh", "api", f"repos/{repo_name}/pulls/{pr_num}/reviews"], text=True
-              ))
-              pr_files_by_number[pr_num] = json.loads(subprocess.check_output(
-                  ["gh", "api", f"repos/{repo_name}/pulls/{pr_num}/files"], text=True
-              ))
 
-          evidence = evaluate_github_approval_evidence(
-              release_tag=release_tag,
-              approval_branch=os.environ["APPROVAL_BRANCH"],
-              approval_commit_sha=approval_commit,
-              approval_branch_head=branch_head,
-              source_commit_author=source_author,
-              release_dispatcher=os.environ.get("GITHUB_ACTOR", ""),
-              approval_commit_data=approval_commit_data,
-              prs_data=prs_data,
-              pr_reviews_by_number=pr_reviews_by_number,
-              pr_files_by_number=pr_files_by_number,
-          )
+          if approval_mode == "maintainer-approved":
+              evidence = evaluate_github_maintainer_approval_evidence(
+                  release_tag=release_tag,
+                  approval_branch=os.environ["APPROVAL_BRANCH"],
+                  approval_commit_sha=approval_commit,
+                  approval_branch_head=branch_head,
+                  release_dispatcher=os.environ.get("GITHUB_ACTOR", ""),
+                  approval_commit_data=approval_commit_data,
+              )
+          else:
+              source_commit_data = json.loads(subprocess.check_output(
+                  ["gh", "api", f"repos/{repo_name}/commits/{os.environ['FROZEN_COMMIT_SHA']}"], text=True
+              ))
+              source_author = str((source_commit_data.get("author") or {}).get("login") or "").strip()
+              prs_data = json.loads(subprocess.check_output(
+                  ["gh", "api", f"repos/{repo_name}/commits/{approval_commit}/pulls"], text=True
+              ))
+              pr_reviews_by_number = {}
+              pr_files_by_number = {}
+              for pr in prs_data:
+                  if not isinstance(pr, dict) or not isinstance(pr.get("number"), int):
+                      continue
+                  if (pr.get("base") or {}).get("ref") != os.environ["APPROVAL_BRANCH"]:
+                      continue
+                  pr_num = pr["number"]
+                  pr_reviews_by_number[pr_num] = json.loads(subprocess.check_output(
+                      ["gh", "api", f"repos/{repo_name}/pulls/{pr_num}/reviews"], text=True
+                  ))
+                  pr_files_by_number[pr_num] = json.loads(subprocess.check_output(
+                      ["gh", "api", f"repos/{repo_name}/pulls/{pr_num}/files"], text=True
+                  ))
+
+              evidence = evaluate_github_approval_evidence(
+                  release_tag=release_tag,
+                  approval_branch=os.environ["APPROVAL_BRANCH"],
+                  approval_commit_sha=approval_commit,
+                  approval_branch_head=branch_head,
+                  source_commit_author=source_author,
+                  release_dispatcher=os.environ.get("GITHUB_ACTOR", ""),
+                  approval_commit_data=approval_commit_data,
+                  prs_data=prs_data,
+                  pr_reviews_by_number=pr_reviews_by_number,
+                  pr_files_by_number=pr_files_by_number,
+              )
+
           pathlib.Path("_build/reviewer-verification.json").write_text(
               json.dumps(evidence, indent=2) + "\n", encoding="utf-8"
           )
-          print(f"OK: Verified trusted reviewer evidence ({evidence['verification_method']}).")
+          print(f"OK: Verified approval evidence ({evidence['verification_method']}).")
           PY
 
       - name: Verify all RC checksums, RC manifest, CVE policy, and public-release clearance (fail-closed)
@@ -211,6 +265,8 @@ jobs:
         env:
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
           INPUT_RC_RUN_ID: ${{ inputs.rc_run_id }}
+          INPUT_APPROVAL_MODE: ${{ inputs.approval_mode }}
+          FROZEN_COMMIT_SHA: ${{ steps.tag_ref.outputs.frozen_commit_sha }}
         run: |
           set -euo pipefail
           sha256sum -c _build/image.tar.sha256
@@ -228,8 +284,9 @@ jobs:
             --clearance "_approval/approvals/${INPUT_RELEASE_TAG}/clearance.json" \
             --policy security/container-vulnerability-policy.json \
             --mode public-release \
+            --approval-mode "${INPUT_APPROVAL_MODE}" \
             --expected-repo "${GHCR_REPOSITORY}" \
-            --expected-commit "${GITHUB_SHA}" \
+            --expected-commit "${FROZEN_COMMIT_SHA}" \
             --expected-tag "${INPUT_RELEASE_TAG}" \
             --expected-rc-run-id "${INPUT_RC_RUN_ID}" \
             --rc-origin _build/rc-origin-verification.json \
@@ -238,7 +295,7 @@ jobs:
             --approval-evidence _build/reviewer-verification.json
           TAR_SHA="$(awk '{print $1}' _build/image.tar.sha256)"
           echo "image_tar_sha256=${TAR_SHA}" >> "${GITHUB_OUTPUT}"
-          echo "source_commit_sha=${GITHUB_SHA}" >> "${GITHUB_OUTPUT}"
+          echo "source_commit_sha=${FROZEN_COMMIT_SHA}" >> "${GITHUB_OUTPUT}"
           echo "workflow_run_id=${GITHUB_RUN_ID}" >> "${GITHUB_OUTPUT}"
           echo "rc_workflow_run_id=${INPUT_RC_RUN_ID}" >> "${GITHUB_OUTPUT}"
 
@@ -248,7 +305,7 @@ jobs:
       - verify-approved-rc
     runs-on: ubuntu-latest
     # Configure required reviewers on the 'ghcr-release' GitHub Environment when supported;
-    # explicit 'authorize_release' input + independent approval verification enforce fail-closed controls on all plans.
+    # explicit authorization input + verified approval evidence enforce fail-closed controls on all plans.
     environment: ghcr-release
     permissions:
       contents: read
@@ -257,6 +314,8 @@ jobs:
     steps:
       - name: Checkout frozen tagged release commit (publisher script only)
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          ref: ${{ needs.verify-approved-rc.outputs.source_commit_sha }}
 
       - name: Download exact verified-rc-bundle from approved RC run
         uses: actions/download-artifact@fa0a91b85d4f404e4b4e0313375f4b4d493a594b # v4
@@ -271,6 +330,7 @@ jobs:
           GHCR_REGISTRY: ${{ env.GHCR_REGISTRY }}
           GHCR_REPOSITORY: ${{ env.GHCR_REPOSITORY }}
           RELEASE_TAG: ${{ inputs.release_tag }}
+          GITHUB_SHA: ${{ needs.verify-approved-rc.outputs.source_commit_sha }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EXPECTED_IMAGE_TAR_SHA256: ${{ needs.verify-approved-rc.outputs.image_tar_sha256 }}
           EXPECTED_SOURCE_COMMIT_SHA: ${{ needs.verify-approved-rc.outputs.source_commit_sha }}

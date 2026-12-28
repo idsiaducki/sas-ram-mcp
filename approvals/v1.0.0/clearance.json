@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "release": "v1.0.0",
-  "approval_state": "READY_FOR_INDEPENDENT_REVIEW",
+  "approval_state": "MAINTAINER_RISK_ACCEPTED_RELEASE",
   "container_architecture": {
     "builder_image": "python:3.12-slim-trixie@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76",
     "runtime_image": "gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd",
@@ -67,17 +67,24 @@
     }
   ],
   "independent_review": {
-    "required": true,
+    "required": false,
     "reviewer_role": "independent security reviewer",
     "reviewer_identity": null,
     "decision": null,
     "decision_date": null,
-    "notes": null
+    "notes": "Not performed; released under explicit maintainer risk acceptance."
+  },
+  "maintainer_approval": {
+    "approved": true,
+    "maintainer_identity": "idsiaducki",
+    "approved_date": "2026-12-28",
+    "explicit_risk_acceptance": true,
+    "risk_acceptance_statement": "Maintainer explicitly accepts bounded risk for CVE-2026-146838 (libc6 2.41-12+deb13u6, no Debian trixie fix) through 2027-01-27 based on documented Distroless runtime compensating controls."
   },
   "public_release_clearance": {
-    "granted": false,
-    "granted_date": null,
-    "granted_by_role": null,
-    "notes": null
+    "granted": true,
+    "granted_date": "2026-12-28",
+    "granted_by_role": "project maintainer",
+    "notes": "Maintainer-approved release (independent review not performed)."
   }
 }

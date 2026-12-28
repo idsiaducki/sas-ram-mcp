@@ -61,3 +61,58 @@ def test_json_yaml_and_bash_snippets_valid_across_locales() -> None:
     result = gv.validate_guides(GUIDES_ROOT)
     assert result.ok
     assert result.file_count == 25
+
+
+APPROVED_V1_IMAGE_REF = (
+    "ghcr.io/idsiaducki/sas-ram-mcp@sha256:"
+    "068267626326da3f5653606e5d41c8f1e90d572c80df852ed0dd2de57e29e184"
+)
+APPROVED_V1_DIGEST = "068267626326da3f5653606e5d41c8f1e90d572c80df852ed0dd2de57e29e184"
+
+
+def test_approved_v1_image_reference_passes_public_hygiene() -> None:
+    sample = f'export IMAGE_REF="{APPROVED_V1_IMAGE_REF}"\n'
+    assert gv.check_text_security_and_public_hygiene(sample, "en/05-kubernetes.md") == []
+
+
+def test_different_digest_on_approved_repo_fails_public_hygiene() -> None:
+    other_digest = "1" * 64
+    sample = f'export IMAGE_REF="ghcr.io/idsiaducki/sas-ram-mcp@sha256:{other_digest}"\n'
+    errors = gv.check_text_security_and_public_hygiene(sample, "en/05-kubernetes.md")
+    assert any("real sha256 digest" in err for err in errors)
+
+
+def test_different_repository_with_approved_digest_fails_public_hygiene() -> None:
+    sample = f'export IMAGE_REF="ghcr.io/idsiaducki/other-repo@sha256:{APPROVED_V1_DIGEST}"\n'
+    errors = gv.check_text_security_and_public_hygiene(sample, "en/05-kubernetes.md")
+    assert any("real sha256 digest" in err for err in errors)
+
+
+def test_different_registry_with_approved_digest_fails_public_hygiene() -> None:
+    sample = f'export IMAGE_REF="docker.io/idsiaducki/sas-ram-mcp@sha256:{APPROVED_V1_DIGEST}"\n'
+    errors = gv.check_text_security_and_public_hygiene(sample, "en/05-kubernetes.md")
+    assert any("real sha256 digest" in err for err in errors)
+
+    spoofed = (
+        f'export IMAGE_REF="evil-ghcr.io/idsiaducki/sas-ram-mcp@sha256:{APPROVED_V1_DIGEST}"\n'
+    )
+    spoofed_errors = gv.check_text_security_and_public_hygiene(spoofed, "en/05-kubernetes.md")
+    assert any("real sha256 digest" in err for err in spoofed_errors)
+
+
+def test_mutable_image_tag_fails_public_hygiene() -> None:
+    for tag in ("v1.0.0", "latest", "main"):
+        sample = f'export IMAGE_REF="ghcr.io/idsiaducki/sas-ram-mcp:{tag}"\n'
+        errors = gv.check_text_security_and_public_hygiene(sample, "en/05-kubernetes.md")
+        assert any("mutable GHCR image tag" in err for err in errors)
+
+
+def test_unrelated_sha256_value_fails_public_hygiene() -> None:
+    for sample in (
+        f"Digest: @sha256:{APPROVED_V1_DIGEST}\n",
+        f"Checksum: sha256:{APPROVED_V1_DIGEST}\n",
+        f"Raw hash: {'a' * 64}\n",
+        f'export IMAGE_REF="{APPROVED_V1_IMAGE_REF}a"\n',
+    ):
+        errors = gv.check_text_security_and_public_hygiene(sample, "en/05-kubernetes.md")
+        assert any("real sha256 digest" in err for err in errors)

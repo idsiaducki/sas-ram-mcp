@@ -48,13 +48,30 @@ EVIDENCE_LABEL_RE = re.compile(
 KEY_PATHS: tuple[str, ...] = ("/ram-mcp", "/sas-ram-mcp", "/health/live", "/health/ready")
 KEY_VERSIONS: tuple[str, ...] = ("2026.11", "0.17.1", "v1")
 
+# Narrowly scoped allowlist of officially published immutable MCPRAM container image references.
+# Arbitrary real SHA-256 digests, other registries/repositories, and mutable tags remain forbidden.
+APPROVED_PUBLISHED_IMAGE_REFS: frozenset[str] = frozenset(
+    {
+        "ghcr.io/idsiaducki/sas-ram-mcp@sha256:"
+        "068267626326da3f5653606e5d41c8f1e90d572c80df852ed0dd2de57e29e184",
+    }
+)
+
+REAL_SHA256_TOKEN_RE = re.compile(
+    r"(?:[A-Za-z0-9._:/@-]*@sha256:[0-9a-fA-F]{64}[A-Za-z0-9_/-]*|"
+    r"(?<![A-Za-z0-9._:/@-])(?:sha256:)?[0-9a-fA-F]{64}(?![A-Za-z0-9_/-]))"
+)
+
 FORBIDDEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("SAS_RAM_VERIFY_SSL=false", re.compile(r"SAS_RAM_VERIFY_SSL\s*=\s*false", re.IGNORECASE)),
     ("curl -k", re.compile(r"\bcurl\b[^\n]*\s(-k|--insecure)\b")),
     ("--no-check-certificate", re.compile(r"--no-check-certificate")),
     ("hardcoded JWT", re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")),
     ("private key", re.compile(r"BEGIN [A-Z ]*PRIVATE KEY")),
-    ("real sha256 digest", re.compile(r"@sha256:[0-9a-f]{64}")),
+    (
+        "mutable GHCR image tag",
+        re.compile(r"(?<![A-Za-z0-9._/-])ghcr\.io/idsiaducki/sas-ram-mcp:[A-Za-z0-9_.-]+"),
+    ),
 )
 
 
@@ -312,15 +329,27 @@ def check_product_facts_and_compatibility(guides_root: Path) -> list[str]:
     return errors
 
 
+def check_text_security_and_public_hygiene(text: str, source: str | Path) -> list[str]:
+    """Verify zero insecure shortcuts, unapproved digests, or secret leaks in a single guide."""
+    errors: list[str] = []
+    for label, pattern in FORBIDDEN_PATTERNS:
+        if pattern.search(text):
+            errors.append(f"Forbidden pattern ({label}) found in {source}")
+    for match in REAL_SHA256_TOKEN_RE.finditer(text):
+        token = match.group(0)
+        if token not in APPROVED_PUBLISHED_IMAGE_REFS:
+            errors.append(f"Forbidden pattern (real sha256 digest) found in {source}")
+            break
+    return errors
+
+
 def check_security_and_public_hygiene(guides_root: Path) -> list[str]:
     """Verify zero insecure shortcuts or internal/secret leaks across all guide files."""
     errors: list[str] = []
     for path in iter_guide_files(guides_root):
         text = _read(path)
         rel = path.relative_to(guides_root)
-        for label, pattern in FORBIDDEN_PATTERNS:
-            if pattern.search(text):
-                errors.append(f"Forbidden pattern ({label}) found in {rel}")
+        errors.extend(check_text_security_and_public_hygiene(text, rel))
     return errors
 
 

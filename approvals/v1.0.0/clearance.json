@@ -22,7 +22,7 @@
     "trivy_sha256": "9063ade5bf3ab368222b9691722f819c80e83f45fb75b0a1d51d858020836f3b",
     "provenance_sha256": "34d2ee322538bfe7736c233fe6512ed739b253cf8d890ba08ac0f0e27330af5b",
     "vex_path": "approvals/v1.0.0/openvex.json",
-    "vex_sha256": "2118cb50868f1c08f13d72eaa85bcf0c4d7b620fb1beab80af579795c60ca35d"
+    "vex_sha256": "d5e01231aa8e6a3d6f3b3b1a588823f814aacc1f752568d9abc3b6864ae15397"
   },
   "review_window": {
     "review_date": "2026-12-28",

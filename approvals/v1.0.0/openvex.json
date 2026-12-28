@@ -1,7 +1,7 @@
 {
   "@context": "https://openvex.dev/ns/v0.2.0",
   "@id": "urn:sas-ram-mcp:openvex:v1.0.0:2",
-  "author": "Igor Dsiaducki (sas-ram-mcp maintainer)",
+  "author": "Igor V Dsiaducki (sas-ram-mcp maintainer)",
   "role": "project maintainer",
   "timestamp": "2026-12-28T17:41:28Z",
   "last_updated": "2026-12-28T17:41:28Z",

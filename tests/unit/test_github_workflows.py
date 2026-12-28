@@ -236,6 +236,28 @@ def test_release_workflow_manual_only_clearance_gated_and_same_artifact_promotio
     assert "cosign" in raw.lower()
     assert "attest-build-provenance" in raw
 
+    # attest-and-sign must authenticate to GHCR via GITHUB_TOKEN before attest-build-provenance
+    sign_steps = sign_job["steps"]
+    login_idx = next(
+        i
+        for i, s in enumerate(sign_steps)
+        if 'docker login "${GHCR_REGISTRY}"' in str(s.get("run", ""))
+    )
+    attest_idx = next(
+        i
+        for i, s in enumerate(sign_steps)
+        if str(s.get("uses", "")).startswith("actions/attest-build-provenance@")
+    )
+    cleanup_idx = next(
+        i
+        for i, s in enumerate(sign_steps)
+        if 'docker logout "${GHCR_REGISTRY}"' in str(s.get("run", ""))
+    )
+    assert login_idx < attest_idx < cleanup_idx
+    assert sign_steps[login_idx]["env"]["GITHUB_TOKEN"] == "${{ secrets.GITHUB_TOKEN }}"
+    assert sign_steps[attest_idx]["with"]["push-to-registry"] is True
+    assert sign_steps[cleanup_idx]["if"] == "always()"
+
     # Global safety invariants
     assert "kubectl" not in raw
     assert "--ignore-unfixed" not in raw

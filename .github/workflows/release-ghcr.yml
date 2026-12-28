@@ -391,6 +391,17 @@ jobs:
           echo "digest=${DIGEST}" >> "${GITHUB_OUTPUT}"
           echo "image_ref=${IMAGE_REF}" >> "${GITHUB_OUTPUT}"
 
+      - name: Authenticate to GHCR for OCI attestation push
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${HOME}/.docker"
+          chmod 700 "${HOME}/.docker"
+          printf '%s' "${GITHUB_TOKEN}" | docker login "${GHCR_REGISTRY}" \
+            -u "${GITHUB_ACTOR}" --password-stdin >/dev/null
+          chmod 600 "${HOME}/.docker/config.json"
+
       - name: Publish GitHub build provenance attestation for published digest
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v2
         with:
@@ -426,3 +437,10 @@ jobs:
             -v "${GITHUB_WORKSPACE}/_build:/work:ro" \
             "${COSIGN_IMAGE}" \
             attest --predicate /work/sbom-image.cdx.json --type cyclonedx --yes "${IMAGE_REF}"
+
+      - name: Clean up GHCR Docker credentials
+        if: always()
+        run: |
+          set -euo pipefail
+          docker logout "${GHCR_REGISTRY}" >/dev/null 2>&1 || true
+          rm -f "${HOME}/.docker/config.json"

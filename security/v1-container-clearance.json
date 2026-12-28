@@ -1,65 +1,73 @@
 {
   "schema_version": 1,
   "release": "v1.0.0",
-  "approval_state": "READY_FOR_INDEPENDENT_REVIEW",
+  "approval_state": "DRAFT",
+  "container_architecture": {
+    "builder_image": "python:3.12-slim-trixie@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76",
+    "runtime_image": "gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd",
+    "os": "debian 13.8",
+    "python_version": "3.12.16",
+    "debian_os_packages_count": 18,
+    "python_packages_count": 66
+  },
   "artifact_binding": {
-    "artifact_source_commit": "6127a5c40eb2e9425df0a37d5a953d9ae323989c",
-    "assessment_repository_commit": "42a06b3c31c81310bb8b40b7e24c48cbd27c9fb1",
-    "image_artifact_sha256": "a0e894f4bb79e3eba47ff323326d77da792f9c96a1405cac6998055f8d823196",
-    "image_id": "sha256:dc1489e6ebb67dc75c308abd341940fac3561b37f63cdfe6139cfc2b9e86f465",
+    "artifact_source_commit": "9cda96c8d722ec9639ef37fe2d1af7d138cafbeb",
+    "assessment_repository_commit": "9cda96c8d722ec9639ef37fe2d1af7d138cafbeb",
+    "image_artifact_sha256": null,
+    "image_id": null,
     "published_oci_digest": null,
-    "sbom_sha256": "2333a93bbfe910fa455fe6621623e2cf88242a970ced68f3c9cff967ea4a911c",
-    "trivy_sha256": "4105226204157b1121b0210fbea3ac691ae1019880a628483c8697a014eaf65a",
-    "provenance_sha256": "73410f16e46b2af481105e6c1f4a604121305b8b9e34a900b1a650214dfb26b7",
+    "sbom_sha256": null,
+    "trivy_sha256": null,
+    "provenance_sha256": null,
     "vex_path": "security/openvex/v1.0.0.json",
-    "vex_sha256": "f4278aaa6bf03d1c13fe2884d28cd495a8575269d16a640a3703f4e0ee7d868d"
+    "vex_sha256": "b04e53f914acb4db6504ffd2f22c951a8c6c60ad6f39c64237ee9c963c60c3f5"
   },
   "review_window": {
-    "review_date": "2026-12-02",
-    "expires": "2026-12-26",
+    "review_date": "2026-12-28",
+    "expires": "2027-01-27",
     "max_window_days": 30
   },
   "external_verification": {
-    "verified_date": "2026-12-02",
+    "verified_date": "2026-12-28",
     "authoritative_sources": [
       "Debian Security Tracker",
       "Debian trixie package repository",
-      "Debian trixie-security package repository",
-      "Docker Official Images",
+      "Docker Official Images (python:3.12-slim-trixie)",
+      "Google Distroless (gcr.io/distroless/cc-debian13:nonroot)",
       "pip-audit / OSV"
     ],
-    "trixie_unfixed_high_unique": 13,
+    "trixie_unfixed_high_unique": 1,
     "trixie_fix_available": 0,
     "python_vulnerabilities": 0,
     "python_fixable_vulnerabilities": 0,
-    "base_refresh_linux_amd64_cves_removed": 0,
-    "libzstd_workaround": "KEEP",
-    "historical_regression_cve_2026_124851": "absent"
+    "eliminated_slim_high_cves": 15
   },
   "affected_findings_mitigation": [
     {
-      "cve": "CVE-2026-54369",
+      "cve": "CVE-2026-146838",
       "status": "affected",
-      "component": "libacl1",
-      "installed_version": "2.3.2-2+b1",
+      "component": "libc6",
+      "installed_version": "2.41-12+deb13u6",
       "risk_acceptance_required": true,
-      "impact_statement": "libacl1 (2.3.2-2+b1) is present in the Debian trixie runtime image (linked by base coreutils), but local symlink-traversal exploitability is materially constrained because sas-ram-mcp invokes no ACL APIs or utilities, runs as non-root UID 10001 with all Linux capabilities dropped and a read-only root filesystem, and exposes no interactive shell or multi-user local access.",
+      "impact_statement": "libc6 (2.41-12+deb13u6) and gconv modules CP1255.so/CP1258.so are present in the Distroless runtime image (gcr.io/distroless/cc-debian13:nonroot), and no supported Debian trixie fix is available (<no-dsa>). Exploitability is materially constrained because LANG/LC_* are unset (C/utf-8), /usr/lib/locale and /usr/share/i18n are absent, yi_US cannot be activated via setlocale(), /usr/bin/iconv, /usr/bin/locale, and /bin/sh are absent, and neither MCPRAM nor /opt/venv site-packages invoke wcrtomb, wcsrtombs, CP1255, or CP1258.",
       "mitigations": [
-        "non-root UID 10001",
+        "non-root UID/GID 10001",
         "allowPrivilegeEscalation=false",
         "capabilities.drop=ALL",
         "RuntimeDefault seccomp",
         "readOnlyRootFilesystem=true",
-        "no application ACL calls",
-        "setfacl/getfacl absent",
-        "no interactive shell or multi-user local access"
+        "no shell, apt, dpkg, iconv, or locale binaries",
+        "LANG/LC_* unset (C/utf-8); /usr/lib/locale and /usr/share/i18n absent",
+        "yi_US locale unavailable (setlocale raises locale.Error)",
+        "zero wcrtomb/wcsrtombs/CP1255/CP1258 code paths in MCPRAM or /opt/venv"
       ],
-      "remediation_action": "Monitor Debian trixie point release availability for a fixed libacl1 package, refresh the pinned base image immediately when fixed, and rerun Trivy, CycloneDX SBOM, and container vulnerability-policy gates."
+      "remediation_action": "Monitor Debian trixie and Google Distroless cc-debian13:nonroot for a patched libc6 package fixing CVE-2026-146838, refresh the pinned runtime digest immediately when available, and rerun Trivy, CycloneDX SBOM, and container vulnerability-policy gates."
     }
   ],
   "independent_review": {
     "required": true,
     "reviewer_role": "independent security reviewer",
+    "reviewer_identity": null,
     "decision": null,
     "decision_date": null,
     "notes": null

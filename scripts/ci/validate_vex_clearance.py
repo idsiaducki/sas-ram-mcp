@@ -5,16 +5,19 @@ Supports two invocation profiles without modifying or suppressing raw Trivy outp
 
 1. **Core OpenVEX mode (VEX-1)** — ``--vex --trivy --sbom --provenance``:
    Validates OpenVEX v0.2.0 schema, exact CVE set, fixed-version guard,
-   CVE-2026-54369 affected guard, SBOM PURL presence, and artifact binding.
+   SBOM PURL presence, and cross-artifact binding (ImageID, product URN,
+   provenance commit SHA, and ``image.tar`` SHA-256).
    Reports ``PUBLIC_RELEASE_CLEARANCE=NOT_EVALUATED``.
 
 2. **Clearance governance mode (VEX-2)** — adds ``--clearance --policy --mode``:
-   Also validates SHA-256 bindings, dual-commit provenance semantics, review
-   window expiry (<= 30 days), approval state machine, CVE-2026-54369 mitigation
-   record, and policy CVE-set/expiry reconciliation.
-   - ``--mode candidate``: passes when the independent-review package is valid.
+   Also validates SHA-256 bindings for every artifact, review window expiry
+   (<= 30 days), approval state machine, affected-finding mitigation records,
+   and active-CVE policy reconciliation.
+   - ``--mode candidate``: passes only when all artifact bindings and review
+     evidence are complete and valid.
    - ``--mode public-release``: fails closed unless
-     ``approval_state == "PUBLIC_RELEASE_CLEARANCE_GRANTED"`` and
+     ``approval_state == "PUBLIC_RELEASE_CLEARANCE_GRANTED"``,
+     ``independent_review.decision == "approved"``, and
      ``public_release_clearance.granted is True``.
 """
 
@@ -35,7 +38,14 @@ OPENVEX_ID_RE = re.compile(r"^urn:sas-ram-mcp:openvex:[A-Za-z0-9._-]+:[1-9]\d*$"
 CVE_ID_RE = re.compile(r"^CVE-\d{4}-\d{4,}$")
 RFC3339_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$")
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+IMAGE_ID_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 GIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+SEMVER_TAG_RE = re.compile(r"^v\d+\.\d+\.\d+$")
+RUN_ID_RE = re.compile(r"^[1-9]\d*$")
+APPROVED_REPOSITORY = "idsiaducki/sas-ram-mcp"
+APPROVED_RC_WORKFLOW_PATH = ".github/workflows/prepare-release-candidate.yml"
+ALLOWED_APPROVAL_METHODS = frozenset({"github_pr_review", "github_verified_signed_commit"})
+EFFECTIVE_REVIEW_STATES = frozenset({"APPROVED", "CHANGES_REQUESTED", "DISMISSED"})
 
 ALLOWED_STATUSES = frozenset({"not_affected", "affected"})
 ALLOWED_NOT_AFFECTED_JUSTIFICATIONS = frozenset(
@@ -55,12 +65,6 @@ ALLOWED_APPROVAL_STATES = frozenset(
 )
 
 MAX_REVIEW_WINDOW_DAYS = 30
-SPECIAL_AFFECTED_CVE = "CVE-2026-54369"
-
-EXPECTED_SOURCE_COMMIT = "6127a5c40eb2e9425df0a37d5a953d9ae323989c"
-EXPECTED_IMAGE_ID = "sha256:dc1489e6ebb67dc75c308abd341940fac3561b37f63cdfe6139cfc2b9e86f465"
-EXPECTED_PRODUCT_ID = f"urn:sas-ram-mcp:oci-config:{EXPECTED_IMAGE_ID}"
-EXPECTED_IMAGE_TAR_SHA256 = "a0e894f4bb79e3eba47ff323326d77da792f9c96a1405cac6998055f8d823196"
 
 
 class VexValidationError(ValueError):
@@ -97,16 +101,20 @@ class OpenVexSummary:
 
 @dataclass(frozen=True)
 class ClearanceSummary:
+    release: str
     approval_state: str
     review_date: dt.date
     expires: dt.date
     expiry_status: str
     independent_review_status: str
+    reviewer_identity: str | None
     public_clearance_granted: bool
     artifact_source_commit: str
     assessment_repository_commit: str
     image_id: str
     image_artifact_sha256: str
+    rc_workflow_run_id: str | None
+    rc_manifest_sha256: str | None
 
 
 def load_json(path: Path) -> Any:
@@ -244,7 +252,7 @@ def extract_sbom_purls(sbom_data: Any) -> tuple[set[str], str | None]:
 
 
 def validate_openvex_document(vex_data: Any) -> OpenVexSummary:
-    """Strictly validate OpenVEX v0.2.0 schema, statuses, justifications, and special guards."""
+    """Strictly validate OpenVEX v0.2.0 schema, statuses, and justifications."""
     if not isinstance(vex_data, dict):
         raise VexValidationError("OpenVEX document root must be a JSON object.")
 
@@ -362,16 +370,6 @@ def validate_openvex_document(vex_data: Any) -> OpenVexSummary:
             subcomponent_purls=tuple(subcomponent_purls),
         )
 
-    if SPECIAL_AFFECTED_CVE not in statements:
-        raise VexValidationError(
-            f"Special guard failed: required residual finding {SPECIAL_AFFECTED_CVE} is missing."
-        )
-    if statements[SPECIAL_AFFECTED_CVE].status != "affected":
-        raise VexValidationError(
-            f"Special guard failed: {SPECIAL_AFFECTED_CVE} MUST have status 'affected' "
-            f"(got {statements[SPECIAL_AFFECTED_CVE].status!r})."
-        )
-
     return OpenVexSummary(
         document_id=doc_id,
         version=version,
@@ -431,38 +429,33 @@ def validate_vex_artifact_binding(
     sbom_image_id: str | None,
     provenance_data: Any,
     *,
-    expected_source_commit: str = EXPECTED_SOURCE_COMMIT,
-    expected_image_id: str = EXPECTED_IMAGE_ID,
+    expected_source_commit: str | None = None,
+    expected_image_id: str | None = None,
     expected_product_id: str | None = None,
-    expected_image_tar_sha256: str = EXPECTED_IMAGE_TAR_SHA256,
+    expected_image_tar_sha256: str | None = None,
+    expected_rc_run_id: str | None = None,
 ) -> None:
     """Verify exact ImageID, product URN, provenance commit SHA, and image.tar artifact SHA-256."""
-    product_id = expected_product_id or f"urn:sas-ram-mcp:oci-config:{expected_image_id}"
-
-    if trivy_summary.image_id != expected_image_id:
+    if not trivy_summary.image_id or not IMAGE_ID_RE.match(trivy_summary.image_id):
         raise VexValidationError(
-            f"Trivy Metadata.ImageID mismatch: expected {expected_image_id!r}, "
+            f"Trivy Metadata.ImageID is missing or invalid: {trivy_summary.image_id!r}"
+        )
+    if not sbom_image_id or not IMAGE_ID_RE.match(sbom_image_id):
+        raise VexValidationError(
+            f"SBOM aquasecurity:trivy:ImageID is missing or invalid: {sbom_image_id!r}"
+        )
+
+    resolved_image_id = expected_image_id or trivy_summary.image_id
+    if trivy_summary.image_id != resolved_image_id:
+        raise VexValidationError(
+            f"Trivy Metadata.ImageID mismatch: expected {resolved_image_id!r}, "
             f"got {trivy_summary.image_id!r}"
         )
-    if sbom_image_id != expected_image_id:
+    if sbom_image_id != resolved_image_id:
         raise VexValidationError(
-            f"SBOM aquasecurity:trivy:ImageID mismatch: expected {expected_image_id!r}, "
+            f"SBOM aquasecurity:trivy:ImageID mismatch: expected {resolved_image_id!r}, "
             f"got {sbom_image_id!r}"
         )
-
-    for cve_id, stmt in sorted(vex_summary.statements.items()):
-        for pid in stmt.product_ids:
-            if pid != product_id:
-                raise VexValidationError(
-                    f"OpenVEX product @id mismatch for {cve_id}: expected {product_id!r}, "
-                    f"got {pid!r}"
-                )
-        for sha in stmt.product_sha256s:
-            if sha != expected_image_tar_sha256:
-                raise VexValidationError(
-                    f"OpenVEX product sha-256 (CI image.tar digest) mismatch for {cve_id}: "
-                    f"expected {expected_image_tar_sha256!r}, got {sha!r}"
-                )
 
     if not isinstance(provenance_data, dict):
         raise VexValidationError("Malformed provenance.json: expected JSON object.")
@@ -470,7 +463,9 @@ def validate_vex_artifact_binding(
     build_def = provenance_data.get("buildDefinition")
     ext_params = build_def.get("externalParameters") if isinstance(build_def, dict) else None
     source_sha = ext_params.get("source_commit_sha") if isinstance(ext_params, dict) else None
-    if source_sha != expected_source_commit:
+    if not isinstance(source_sha, str) or not GIT_SHA_RE.match(source_sha):
+        raise VexValidationError(f"Provenance source_commit_sha missing or invalid: {source_sha!r}")
+    if expected_source_commit is not None and source_sha != expected_source_commit:
         raise VexValidationError(
             f"Provenance source_commit_sha mismatch: expected {expected_source_commit!r}, "
             f"got {source_sha!r}"
@@ -479,11 +474,47 @@ def validate_vex_artifact_binding(
     subject = provenance_data.get("subject")
     digest = subject.get("digest") if isinstance(subject, dict) else None
     prov_tar_sha = digest.get("sha256") if isinstance(digest, dict) else None
-    if prov_tar_sha != expected_image_tar_sha256:
+    if not isinstance(prov_tar_sha, str) or not SHA256_HEX_RE.match(prov_tar_sha):
+        raise VexValidationError(
+            f"Provenance subject.digest.sha256 missing or invalid: {prov_tar_sha!r}"
+        )
+    resolved_tar_sha = expected_image_tar_sha256 or prov_tar_sha
+    if prov_tar_sha != resolved_tar_sha:
         raise VexValidationError(
             f"Provenance subject.digest.sha256 (image.tar artifact SHA-256) mismatch: "
-            f"expected {expected_image_tar_sha256!r}, got {prov_tar_sha!r}"
+            f"expected {resolved_tar_sha!r}, got {prov_tar_sha!r}"
         )
+
+    if expected_rc_run_id is not None:
+        run_details = provenance_data.get("runDetails")
+        builder = run_details.get("builder") if isinstance(run_details, dict) else None
+        builder_id = builder.get("id") if isinstance(builder, dict) else None
+        expected_builder_id = f"github-actions:{expected_rc_run_id}"
+        if builder_id != expected_builder_id:
+            raise VexValidationError(
+                f"Provenance runDetails.builder.id mismatch: expected {expected_builder_id!r}, "
+                f"got {builder_id!r}"
+            )
+
+    product_id = expected_product_id or f"urn:sas-ram-mcp:oci-config:{resolved_image_id}"
+    for cve_id, stmt in sorted(vex_summary.statements.items()):
+        for pid in stmt.product_ids:
+            if pid != product_id:
+                raise VexValidationError(
+                    f"OpenVEX product @id mismatch for {cve_id}: expected {product_id!r}, "
+                    f"got {pid!r}"
+                )
+        if not stmt.product_sha256s:
+            raise VexValidationError(
+                f"OpenVEX product hashes.sha-256 missing for {cve_id}: "
+                "artifact hash binding is required before clearance."
+            )
+        for sha in stmt.product_sha256s:
+            if sha != resolved_tar_sha:
+                raise VexValidationError(
+                    f"OpenVEX product sha-256 (CI image.tar digest) mismatch for {cve_id}: "
+                    f"expected {resolved_tar_sha!r}, got {sha!r}"
+                )
 
 
 def validate_clearance_metadata(
@@ -494,6 +525,10 @@ def validate_clearance_metadata(
     sbom_path: Path,
     provenance_path: Path,
     eval_date: dt.date,
+    vex_summary: OpenVexSummary | None = None,
+    expected_commit: str | None = None,
+    expected_tag: str | None = None,
+    expected_rc_run_id: str | None = None,
 ) -> ClearanceSummary:
     """Validate clearance metadata schema, hashes, expiry window, mitigations, and state machine."""
     if not isinstance(clearance_data, dict):
@@ -501,7 +536,15 @@ def validate_clearance_metadata(
 
     if clearance_data.get("schema_version") != 1:
         raise VexValidationError("Clearance 'schema_version' must equal 1.")
-    _require_non_empty_str(clearance_data, "release", "clearance")
+    release_tag = _require_non_empty_str(clearance_data, "release", "clearance")
+    if not SEMVER_TAG_RE.match(release_tag):
+        raise VexValidationError(
+            f"Clearance 'release' must be a semantic version tag vX.Y.Z (got {release_tag!r})."
+        )
+    if expected_tag is not None and release_tag != expected_tag:
+        raise VexValidationError(
+            f"Clearance release tag mismatch: expected {expected_tag!r}, got {release_tag!r}"
+        )
 
     approval_state = _require_non_empty_str(clearance_data, "approval_state", "clearance")
     if approval_state not in ALLOWED_APPROVAL_STATES:
@@ -518,6 +561,11 @@ def validate_clearance_metadata(
     artifact_commit = _require_non_empty_str(binding, "artifact_source_commit", "artifact_binding")
     if not GIT_SHA_RE.match(artifact_commit):
         raise VexValidationError(f"Invalid artifact_source_commit SHA: {artifact_commit!r}")
+    if expected_commit is not None and artifact_commit != expected_commit:
+        raise VexValidationError(
+            f"Clearance artifact_source_commit mismatch: expected {expected_commit!r}, "
+            f"got {artifact_commit!r}"
+        )
     assessment_commit = _require_non_empty_str(
         binding, "assessment_repository_commit", "artifact_binding"
     )
@@ -525,9 +573,31 @@ def validate_clearance_metadata(
         raise VexValidationError(f"Invalid assessment_repository_commit SHA: {assessment_commit!r}")
 
     image_id = _require_non_empty_str(binding, "image_id", "artifact_binding")
+    if not IMAGE_ID_RE.match(image_id):
+        raise VexValidationError(f"Invalid image_id in clearance metadata: {image_id!r}")
     image_tar_sha = _require_non_empty_str(binding, "image_artifact_sha256", "artifact_binding")
     if not SHA256_HEX_RE.match(image_tar_sha):
         raise VexValidationError("Invalid image_artifact_sha256 in clearance metadata.")
+
+    raw_rc_run_id = binding.get("rc_workflow_run_id")
+    rc_run_id: str | None = None
+    if raw_rc_run_id is not None:
+        if not isinstance(raw_rc_run_id, str) or not RUN_ID_RE.match(raw_rc_run_id.strip()):
+            raise VexValidationError(
+                f"Invalid artifact_binding.rc_workflow_run_id: {raw_rc_run_id!r}"
+            )
+        rc_run_id = raw_rc_run_id.strip()
+    if expected_rc_run_id is not None:
+        if rc_run_id is None:
+            raise VexValidationError(
+                "Clearance artifact_binding.rc_workflow_run_id is required when "
+                "--expected-rc-run-id is enforced."
+            )
+        if rc_run_id != expected_rc_run_id:
+            raise VexValidationError(
+                f"Clearance rc_workflow_run_id mismatch: expected {expected_rc_run_id!r}, "
+                f"got {rc_run_id!r}"
+            )
 
     hash_checks = (
         ("vex_sha256", vex_path),
@@ -537,6 +607,8 @@ def validate_clearance_metadata(
     )
     for field, path in hash_checks:
         expected_hash = _require_non_empty_str(binding, field, "artifact_binding")
+        if not SHA256_HEX_RE.match(expected_hash):
+            raise VexValidationError(f"Invalid SHA-256 format in artifact_binding.{field}.")
         actual_hash = compute_file_sha256(path)
         if actual_hash != expected_hash:
             raise VexValidationError(
@@ -573,37 +645,44 @@ def validate_clearance_metadata(
         )
     expiry_status = "VALID_FINAL_DAY_WARNING" if eval_date == expires else "VALID"
 
-    # 3. Affected finding mitigation guard (CVE-2026-54369)
-    mitigations = clearance_data.get("affected_findings_mitigation")
-    if not isinstance(mitigations, list) or not mitigations:
-        raise VexValidationError(
-            "Clearance 'affected_findings_mitigation' must be a non-empty list."
-        )
-    acl_entry = next(
-        (m for m in mitigations if isinstance(m, dict) and m.get("cve") == SPECIAL_AFFECTED_CVE),
-        None,
+    # 3. Affected finding mitigation guard (every OpenVEX 'affected' CVE must have a record)
+    affected_cves = (
+        sorted(cid for cid, st in vex_summary.statements.items() if st.status == "affected")
+        if vex_summary is not None
+        else []
     )
-    if acl_entry is None:
-        raise VexValidationError(
-            f"Clearance 'affected_findings_mitigation' missing required entry for "
-            f"{SPECIAL_AFFECTED_CVE}."
-        )
-    if acl_entry.get("status") != "affected":
-        raise VexValidationError(
-            f"Clearance mitigation entry for {SPECIAL_AFFECTED_CVE} must have status 'affected'."
-        )
-    if acl_entry.get("risk_acceptance_required") is not True:
-        raise VexValidationError(
-            f"Clearance mitigation entry for {SPECIAL_AFFECTED_CVE} must set "
-            "'risk_acceptance_required' to true."
-        )
-    _require_non_empty_str(acl_entry, "impact_statement", f"mitigation[{SPECIAL_AFFECTED_CVE}]")
-    _require_non_empty_str(acl_entry, "remediation_action", f"mitigation[{SPECIAL_AFFECTED_CVE}]")
-    mit_list = acl_entry.get("mitigations")
-    if not isinstance(mit_list, list) or not mit_list:
-        raise VexValidationError(
-            f"mitigation[{SPECIAL_AFFECTED_CVE}].mitigations must be a non-empty list."
-        )
+    mitigations = clearance_data.get("affected_findings_mitigation")
+    if affected_cves:
+        if not isinstance(mitigations, list) or not mitigations:
+            raise VexValidationError(
+                "Clearance 'affected_findings_mitigation' must be a non-empty list "
+                f"covering affected CVE(s): {affected_cves}."
+            )
+        by_cve = {
+            m.get("cve"): m
+            for m in mitigations
+            if isinstance(m, dict) and isinstance(m.get("cve"), str)
+        }
+        for cid in affected_cves:
+            entry = by_cve.get(cid)
+            if entry is None:
+                raise VexValidationError(
+                    f"Clearance 'affected_findings_mitigation' missing required entry for {cid}."
+                )
+            if entry.get("status") != "affected":
+                raise VexValidationError(
+                    f"Clearance mitigation entry for {cid} must have status 'affected'."
+                )
+            if entry.get("risk_acceptance_required") is not True:
+                raise VexValidationError(
+                    f"Clearance mitigation entry for {cid} must set "
+                    "'risk_acceptance_required' to true."
+                )
+            _require_non_empty_str(entry, "impact_statement", f"mitigation[{cid}]")
+            _require_non_empty_str(entry, "remediation_action", f"mitigation[{cid}]")
+            mit_list = entry.get("mitigations")
+            if not isinstance(mit_list, list) or not mit_list:
+                raise VexValidationError(f"mitigation[{cid}].mitigations must be a non-empty list.")
 
     # 4. Approval state machine consistency
     ind = clearance_data.get("independent_review")
@@ -660,6 +739,7 @@ def validate_clearance_metadata(
                 "PUBLIC_RELEASE_CLEARANCE_GRANTED requires independent_review.decision='approved'."
             )
         _require_iso_date(ind, "decision_date", "independent_review")
+        _require_non_empty_str(ind, "reviewer_identity", "independent_review")
         if not pub_granted:
             raise VexValidationError(
                 "PUBLIC_RELEASE_CLEARANCE_GRANTED requires public_release_clearance.granted=true."
@@ -681,24 +761,528 @@ def validate_clearance_metadata(
             )
         ind_status = "REJECTED"
 
-    # Keep unused check quiet while validating optional ind_date when present
     if ind_date is not None and approval_state in {"DRAFT", "READY_FOR_INDEPENDENT_REVIEW"}:
         raise VexValidationError(
             f"{approval_state} cannot have a non-null independent_review.decision_date."
         )
 
+    raw_manifest_sha = binding.get("rc_manifest_sha256")
+    rc_manifest_sha: str | None = None
+    if raw_manifest_sha is not None:
+        if not isinstance(raw_manifest_sha, str) or not SHA256_HEX_RE.match(
+            raw_manifest_sha.strip()
+        ):
+            raise VexValidationError(
+                f"Invalid artifact_binding.rc_manifest_sha256: {raw_manifest_sha!r}"
+            )
+        rc_manifest_sha = raw_manifest_sha.strip()
+
+    raw_rev_id = ind.get("reviewer_identity")
+    reviewer_identity = (
+        raw_rev_id.strip() if isinstance(raw_rev_id, str) and raw_rev_id.strip() else None
+    )
     return ClearanceSummary(
+        release=release_tag,
         approval_state=approval_state,
         review_date=review_date,
         expires=expires,
         expiry_status=expiry_status,
         independent_review_status=ind_status,
+        reviewer_identity=reviewer_identity,
         public_clearance_granted=pub_granted,
         artifact_source_commit=artifact_commit,
         assessment_repository_commit=assessment_commit,
         image_id=image_id,
         image_artifact_sha256=image_tar_sha,
+        rc_workflow_run_id=rc_run_id,
+        rc_manifest_sha256=rc_manifest_sha,
     )
+
+
+def verify_rc_run_origin(
+    run_api_data: Any,
+    *,
+    expected_repo: str = APPROVED_REPOSITORY,
+    expected_commit: str,
+    expected_tag: str,
+    expected_rc_run_id: str,
+) -> dict[str, Any]:
+    """Verify GitHub Actions API run metadata for the originating RC build (fail closed)."""
+    if not isinstance(run_api_data, dict):
+        raise VexValidationError("RC origin GitHub API response must be a JSON object.")
+    if not SEMVER_TAG_RE.match(expected_tag):
+        raise VexValidationError(f"Expected release tag must be semver vX.Y.Z: {expected_tag!r}")
+
+    run_id = str(run_api_data.get("id", "")).strip()
+    if run_id != expected_rc_run_id:
+        raise VexValidationError(
+            f"RC run ID mismatch: expected {expected_rc_run_id!r}, got {run_id!r}."
+        )
+
+    repo = run_api_data.get("repository")
+    if not isinstance(repo, dict):
+        raise VexValidationError("RC run metadata missing 'repository' object.")
+    repo_full = str(repo.get("full_name") or "").strip()
+    if repo_full != expected_repo:
+        raise VexValidationError(
+            f"RC run repository mismatch: expected {expected_repo!r}, got {repo_full!r}."
+        )
+    if repo.get("fork") is not False:
+        raise VexValidationError("RC run from a forked repository is forbidden.")
+
+    head_repo = run_api_data.get("head_repository")
+    if isinstance(head_repo, dict):
+        head_repo_full = str(head_repo.get("full_name") or "").strip()
+        if head_repo_full != expected_repo or head_repo.get("fork") is not False:
+            raise VexValidationError(
+                f"RC run head_repository mismatch or fork rejected: {head_repo_full!r}."
+            )
+
+    wf_path = str(run_api_data.get("path") or "").strip()
+    if wf_path != APPROVED_RC_WORKFLOW_PATH:
+        raise VexValidationError(
+            f"RC run originated from unapproved workflow {wf_path!r}; "
+            f"expected {APPROVED_RC_WORKFLOW_PATH!r}."
+        )
+
+    event = str(run_api_data.get("event") or "").strip()
+    if event != "workflow_dispatch":
+        raise VexValidationError(f"RC run event must be 'workflow_dispatch' (got {event!r}).")
+
+    status = str(run_api_data.get("status") or "").strip()
+    if status != "completed":
+        raise VexValidationError(f"RC run is not completed (status={status!r}).")
+
+    conclusion = str(run_api_data.get("conclusion") or "").strip()
+    if conclusion != "success":
+        raise VexValidationError(f"RC run did not succeed (conclusion={conclusion!r}).")
+
+    head_sha = str(run_api_data.get("head_sha") or "").strip()
+    if head_sha != expected_commit:
+        raise VexValidationError(
+            f"RC run head_sha mismatch: expected {expected_commit!r}, got {head_sha!r}."
+        )
+
+    head_branch = str(run_api_data.get("head_branch") or "").strip()
+    if head_branch != expected_tag:
+        raise VexValidationError(
+            f"RC run head_branch mismatch: expected {expected_tag!r}, got {head_branch!r}."
+        )
+
+    return {
+        "schema_version": 1,
+        "verified": True,
+        "repository": repo_full,
+        "repository_is_fork": False,
+        "workflow_path": wf_path,
+        "event": event,
+        "status": status,
+        "conclusion": conclusion,
+        "rc_workflow_run_id": run_id,
+        "head_sha": head_sha,
+        "head_branch": head_branch,
+    }
+
+
+def validate_rc_origin_evidence(
+    origin_data: Any,
+    clearance_summary: ClearanceSummary,
+    *,
+    expected_repo: str = APPROVED_REPOSITORY,
+    expected_commit: str,
+    expected_tag: str,
+    expected_rc_run_id: str,
+) -> None:
+    """Validate independently verified GitHub Actions RC origin evidence."""
+    if not isinstance(origin_data, dict):
+        raise VexValidationError("RC origin evidence root must be a JSON object.")
+    if origin_data.get("schema_version") != 1 or origin_data.get("verified") is not True:
+        raise VexValidationError("RC origin evidence must have schema_version=1 and verified=true.")
+    if origin_data.get("repository") != expected_repo:
+        raise VexValidationError(
+            f"RC origin repository mismatch: expected {expected_repo!r}, "
+            f"got {origin_data.get('repository')!r}."
+        )
+    if origin_data.get("repository_is_fork") is not False:
+        raise VexValidationError("RC origin repository cannot be a fork.")
+    if origin_data.get("workflow_path") != APPROVED_RC_WORKFLOW_PATH:
+        raise VexValidationError(
+            f"RC origin workflow_path mismatch: {origin_data.get('workflow_path')!r}."
+        )
+    if origin_data.get("event") != "workflow_dispatch":
+        raise VexValidationError(f"RC origin event mismatch: {origin_data.get('event')!r}.")
+    if origin_data.get("status") != "completed" or origin_data.get("conclusion") != "success":
+        raise VexValidationError(
+            f"RC origin run not completed/success: status={origin_data.get('status')!r}, "
+            f"conclusion={origin_data.get('conclusion')!r}."
+        )
+    if origin_data.get("head_sha") != expected_commit:
+        raise VexValidationError(
+            f"RC origin head_sha mismatch: expected {expected_commit!r}, "
+            f"got {origin_data.get('head_sha')!r}."
+        )
+    if origin_data.get("head_branch") != expected_tag:
+        raise VexValidationError(
+            f"RC origin head_branch mismatch: expected {expected_tag!r}, "
+            f"got {origin_data.get('head_branch')!r}."
+        )
+    if origin_data.get("rc_workflow_run_id") != expected_rc_run_id:
+        raise VexValidationError(
+            f"RC origin rc_workflow_run_id mismatch: expected {expected_rc_run_id!r}, "
+            f"got {origin_data.get('rc_workflow_run_id')!r}."
+        )
+    if clearance_summary.rc_workflow_run_id != expected_rc_run_id:
+        raise VexValidationError(
+            "Clearance rc_workflow_run_id does not match verified RC origin run ID."
+        )
+
+
+def validate_rc_manifest(
+    manifest_path: Path,
+    clearance_summary: ClearanceSummary,
+    *,
+    sbom_path: Path,
+    trivy_path: Path,
+    provenance_path: Path,
+    image_tar_path: Path | None = None,
+    expected_repo: str = APPROVED_REPOSITORY,
+    expected_commit: str,
+    expected_tag: str,
+    expected_rc_run_id: str,
+    require_clearance_manifest_hash: bool = False,
+) -> None:
+    """Validate _build/rc-manifest.json against actual files, clearance, and RC origin."""
+    manifest = load_json(manifest_path)
+    if not isinstance(manifest, dict):
+        raise VexValidationError("RC manifest root must be a JSON object.")
+    if manifest.get("schema_version") != 1:
+        raise VexValidationError("RC manifest 'schema_version' must equal 1.")
+
+    if manifest.get("source_repository") != expected_repo:
+        raise VexValidationError(
+            f"RC manifest source_repository mismatch: expected {expected_repo!r}, "
+            f"got {manifest.get('source_repository')!r}."
+        )
+    if manifest.get("source_commit_sha") != expected_commit:
+        raise VexValidationError(
+            f"RC manifest source_commit_sha mismatch: expected {expected_commit!r}, "
+            f"got {manifest.get('source_commit_sha')!r}."
+        )
+    if manifest.get("release_tag") != expected_tag:
+        raise VexValidationError(
+            f"RC manifest release_tag mismatch: expected {expected_tag!r}, "
+            f"got {manifest.get('release_tag')!r}."
+        )
+    if str(manifest.get("rc_workflow_run_id") or "") != expected_rc_run_id:
+        raise VexValidationError(
+            f"RC manifest rc_workflow_run_id mismatch: expected {expected_rc_run_id!r}, "
+            f"got {manifest.get('rc_workflow_run_id')!r}."
+        )
+    if manifest.get("image_id") != clearance_summary.image_id:
+        raise VexValidationError(
+            f"RC manifest image_id mismatch: expected {clearance_summary.image_id!r}, "
+            f"got {manifest.get('image_id')!r}."
+        )
+
+    for img_field in ("builder_image", "runtime_image"):
+        val = _require_non_empty_str(manifest, img_field, "rc_manifest")
+        if not re.search(r"@sha256:[0-9a-f]{64}$", val):
+            raise VexValidationError(
+                f"RC manifest '{img_field}' must be pinned by @sha256 digest (got {val!r})."
+            )
+    _require_non_empty_str(manifest, "cve_policy_decision", "rc_manifest")
+
+    manifest_tar_sha = _require_non_empty_str(manifest, "image_artifact_sha256", "rc_manifest")
+    if manifest_tar_sha != clearance_summary.image_artifact_sha256:
+        raise VexValidationError(
+            f"RC manifest image_artifact_sha256 mismatch: expected "
+            f"{clearance_summary.image_artifact_sha256}, got {manifest_tar_sha}."
+        )
+    if image_tar_path is not None:
+        actual_tar_sha = compute_file_sha256(image_tar_path)
+        if actual_tar_sha != manifest_tar_sha:
+            raise VexValidationError(
+                f"Actual image.tar SHA-256 ({actual_tar_sha}) does not match RC manifest "
+                f"({manifest_tar_sha})."
+            )
+
+    for field, path in (
+        ("sbom_sha256", sbom_path),
+        ("trivy_sha256", trivy_path),
+        ("provenance_sha256", provenance_path),
+    ):
+        expected_sha = _require_non_empty_str(manifest, field, "rc_manifest")
+        actual_sha = compute_file_sha256(path)
+        if actual_sha != expected_sha:
+            raise VexValidationError(
+                f"RC manifest {field} mismatch for '{path}': "
+                f"expected {expected_sha}, got {actual_sha}."
+            )
+
+    actual_manifest_sha = compute_file_sha256(manifest_path)
+    if require_clearance_manifest_hash and clearance_summary.rc_manifest_sha256 is None:
+        raise VexValidationError(
+            "Clearance artifact_binding.rc_manifest_sha256 is required in public-release mode."
+        )
+    if (
+        clearance_summary.rc_manifest_sha256 is not None
+        and actual_manifest_sha != clearance_summary.rc_manifest_sha256
+    ):
+        raise VexValidationError(
+            f"RC manifest SHA-256 mismatch against clearance binding: expected "
+            f"{clearance_summary.rc_manifest_sha256}, got {actual_manifest_sha}."
+        )
+
+
+def evaluate_github_approval_evidence(
+    *,
+    release_tag: str,
+    approval_branch: str,
+    approval_commit_sha: str,
+    approval_branch_head: str,
+    source_commit_author: str,
+    release_dispatcher: str,
+    approval_commit_data: dict[str, Any],
+    prs_data: list[dict[str, Any]],
+    pr_reviews_by_number: dict[int, list[dict[str, Any]]],
+    pr_files_by_number: dict[int, list[dict[str, Any]]],
+) -> dict[str, Any]:
+    """Evaluate trusted GitHub PR or verified signed-commit approval evidence (fail closed)."""
+    if approval_branch != "release-approvals":
+        raise VexValidationError(f"Unsupported approval branch: {approval_branch!r}")
+    if not GIT_SHA_RE.match(approval_commit_sha) or not GIT_SHA_RE.match(approval_branch_head):
+        raise VexValidationError("Invalid approval commit or branch head SHA.")
+    if not source_commit_author.strip():
+        raise VexValidationError("Unverifiable frozen source commit author identity.")
+    if not release_dispatcher.strip():
+        raise VexValidationError("Unverifiable release workflow dispatcher identity.")
+
+    expected_files = {
+        f"approvals/{release_tag}/clearance.json",
+        f"approvals/{release_tag}/openvex.json",
+    }
+    commit_author_login = ((approval_commit_data.get("author") or {}).get("login") or "").strip()
+
+    # 1. Preferred: Merged GitHub PR review on release-approvals bound to exact head & files
+    for pr in prs_data:
+        if not isinstance(pr, dict):
+            continue
+        if (pr.get("base") or {}).get("ref") != approval_branch:
+            continue
+        if not pr.get("merged_at"):
+            continue
+        pr_head_sha = str((pr.get("head") or {}).get("sha") or "").strip()
+        merge_commit_sha = str(pr.get("merge_commit_sha") or "").strip()
+        if approval_commit_sha not in {merge_commit_sha, pr_head_sha}:
+            continue
+        pr_num = pr.get("number")
+        if not isinstance(pr_num, int):
+            continue
+        pr_author = str((pr.get("user") or {}).get("login") or "").strip()
+        if not pr_author:
+            continue
+
+        changed_files = sorted(
+            {
+                str(f.get("filename") or "").strip()
+                for f in pr_files_by_number.get(pr_num, [])
+                if isinstance(f, dict) and f.get("filename")
+            }
+        )
+        if not expected_files.issubset(set(changed_files)):
+            continue
+
+        # Determine each reviewer's latest effective state chronologically
+        latest_by_reviewer: dict[str, tuple[str, str]] = {}
+        for rev in pr_reviews_by_number.get(pr_num, []):
+            if not isinstance(rev, dict):
+                continue
+            state = str(rev.get("state") or "").strip().upper()
+            if state not in EFFECTIVE_REVIEW_STATES:
+                continue
+            reviewer = str((rev.get("user") or {}).get("login") or "").strip()
+            commit_id = str(rev.get("commit_id") or "").strip()
+            if reviewer:
+                latest_by_reviewer[reviewer] = (state, commit_id)
+
+        excluded = {
+            pr_author.lower(),
+            source_commit_author.lower(),
+            release_dispatcher.lower(),
+        }
+        if commit_author_login:
+            excluded.add(commit_author_login.lower())
+
+        for reviewer, (state, reviewed_commit) in latest_by_reviewer.items():
+            if state != "APPROVED":
+                continue
+            if reviewed_commit != pr_head_sha:
+                continue
+            if reviewer.lower() in excluded:
+                continue
+            return {
+                "schema_version": 1,
+                "verification_method": "github_pr_review",
+                "verified": True,
+                "approval_branch": approval_branch,
+                "approval_branch_head": approval_branch_head,
+                "approval_commit_sha": approval_commit_sha,
+                "pull_request_number": pr_num,
+                "pr_merged": True,
+                "pr_head_sha": pr_head_sha,
+                "merge_commit_sha": merge_commit_sha or None,
+                "reviewed_commit_sha": reviewed_commit,
+                "submitter": pr_author,
+                "source_commit_author": source_commit_author,
+                "release_dispatcher": release_dispatcher,
+                "verified_reviewer": reviewer,
+                "approval_state": "APPROVED",
+                "reviewed_files": changed_files,
+            }
+
+    # 2. Fallback: GitHub-verified signed commit on release-approvals by independent reviewer
+    api_commit_sha = str(approval_commit_data.get("sha") or "").strip()
+    commit_obj = approval_commit_data.get("commit") or {}
+    verification = commit_obj.get("verification") or {}
+    gh_committer = str((approval_commit_data.get("committer") or {}).get("login") or "").strip()
+    git_author_email = str((commit_obj.get("author") or {}).get("email") or "").strip().lower()
+    git_committer_email = (
+        str((commit_obj.get("committer") or {}).get("email") or "").strip().lower()
+    )
+    commit_files = sorted(
+        {
+            str(f.get("filename") or "").strip()
+            for f in (approval_commit_data.get("files") or [])
+            if isinstance(f, dict) and f.get("filename")
+        }
+    )
+
+    if (
+        api_commit_sha == approval_commit_sha
+        and verification.get("verified") is True
+        and commit_author_login
+        and gh_committer == commit_author_login
+        and git_author_email
+        and git_author_email == git_committer_email
+        and expected_files.issubset(set(commit_files))
+        and commit_author_login.lower()
+        not in {source_commit_author.lower(), release_dispatcher.lower()}
+    ):
+        return {
+            "schema_version": 1,
+            "verification_method": "github_verified_signed_commit",
+            "verified": True,
+            "approval_branch": approval_branch,
+            "approval_branch_head": approval_branch_head,
+            "approval_commit_sha": approval_commit_sha,
+            "submitter": source_commit_author,
+            "source_commit_author": source_commit_author,
+            "release_dispatcher": release_dispatcher,
+            "verified_reviewer": commit_author_login,
+            "signature_verified": True,
+            "reviewed_files": commit_files,
+        }
+
+    raise VexValidationError(
+        "No valid independent GitHub PR approval (merged, latest APPROVED on exact PR head) "
+        "or GitHub-verified independent signed commit found for approval files."
+    )
+
+
+def validate_approval_evidence(
+    evidence_data: Any,
+    clearance_summary: ClearanceSummary,
+) -> None:
+    """Verify trusted GitHub PR review or verified signed commit evidence (not JSON alone)."""
+    if not isinstance(evidence_data, dict):
+        raise VexValidationError("Approval evidence root must be a JSON object.")
+    if evidence_data.get("schema_version") != 1:
+        raise VexValidationError("Approval evidence 'schema_version' must equal 1.")
+    method = _require_non_empty_str(evidence_data, "verification_method", "approval_evidence")
+    if method not in ALLOWED_APPROVAL_METHODS:
+        raise VexValidationError(
+            f"Unsupported approval verification_method {method!r}; "
+            f"allowed: {sorted(ALLOWED_APPROVAL_METHODS)}."
+        )
+    if evidence_data.get("verified") is not True:
+        raise VexValidationError("Approval evidence must have 'verified': true.")
+    branch = _require_non_empty_str(evidence_data, "approval_branch", "approval_evidence")
+    if branch != "release-approvals":
+        raise VexValidationError(
+            f"Approval evidence must originate from 'release-approvals' branch (got {branch!r})."
+        )
+    commit_sha = _require_non_empty_str(evidence_data, "approval_commit_sha", "approval_evidence")
+    if not GIT_SHA_RE.match(commit_sha):
+        raise VexValidationError(f"Invalid approval_commit_sha: {commit_sha!r}")
+
+    verified_reviewer = _require_non_empty_str(
+        evidence_data, "verified_reviewer", "approval_evidence"
+    )
+    submitter = _require_non_empty_str(evidence_data, "submitter", "approval_evidence")
+    source_author = evidence_data.get("source_commit_author")
+    dispatcher = evidence_data.get("release_dispatcher")
+    disallowed = {submitter.lower()}
+    if isinstance(source_author, str) and source_author.strip():
+        disallowed.add(source_author.strip().lower())
+    if isinstance(dispatcher, str) and dispatcher.strip():
+        disallowed.add(dispatcher.strip().lower())
+    if verified_reviewer.lower() in disallowed:
+        raise VexValidationError(
+            "Self-approval rejected: verified_reviewer must differ from submitter, "
+            "source_commit_author, and release_dispatcher."
+        )
+    if (
+        clearance_summary.reviewer_identity is None
+        or verified_reviewer != clearance_summary.reviewer_identity
+    ):
+        raise VexValidationError(
+            "Untrusted reviewer identity: approval evidence verified_reviewer "
+            f"({verified_reviewer!r}) does not match clearance reviewer_identity "
+            f"({clearance_summary.reviewer_identity!r})."
+        )
+
+    if method == "github_pr_review":
+        if evidence_data.get("approval_state") != "APPROVED":
+            raise VexValidationError(
+                "GitHub PR review approval evidence requires approval_state='APPROVED'."
+            )
+        if evidence_data.get("pr_merged") is not True:
+            raise VexValidationError("GitHub PR review approval evidence requires pr_merged=true.")
+        pr_head = _require_non_empty_str(evidence_data, "pr_head_sha", "approval_evidence")
+        rev_commit = _require_non_empty_str(
+            evidence_data, "reviewed_commit_sha", "approval_evidence"
+        )
+        if rev_commit != pr_head:
+            raise VexValidationError(
+                f"Stale PR review rejected: reviewed_commit_sha ({rev_commit}) != "
+                f"pr_head_sha ({pr_head})."
+            )
+        merge_sha = evidence_data.get("merge_commit_sha")
+        if commit_sha not in {pr_head, merge_sha}:
+            raise VexValidationError(
+                f"Approval commit ({commit_sha}) is not linked to PR head ({pr_head}) "
+                f"or merge commit ({merge_sha})."
+            )
+    elif (
+        method == "github_verified_signed_commit"
+        and evidence_data.get("signature_verified") is not True
+    ):
+        raise VexValidationError(
+            "Signed commit approval evidence requires signature_verified=true."
+        )
+
+    reviewed_files = evidence_data.get("reviewed_files")
+    if not isinstance(reviewed_files, list) or not reviewed_files:
+        raise VexValidationError("Approval evidence 'reviewed_files' must be a non-empty list.")
+    expected_files = {
+        f"approvals/{clearance_summary.release}/clearance.json",
+        f"approvals/{clearance_summary.release}/openvex.json",
+    }
+    missing_files = sorted(expected_files - set(reviewed_files))
+    if missing_files:
+        raise VexValidationError(
+            f"Approval evidence missing required reviewed approval file(s): {missing_files}"
+        )
 
 
 def validate_policy_reconciliation(
@@ -707,18 +1291,32 @@ def validate_policy_reconciliation(
     clearance_summary: ClearanceSummary,
     eval_date: dt.date,
 ) -> None:
-    """Reconcile vulnerability policy reviewed_highs set and expiry against VEX/clearance."""
+    """Reconcile every active OpenVEX/Trivy CVE against non-expired policy reviewed_highs."""
     if not isinstance(policy_data, dict) or not isinstance(policy_data.get("reviewed_highs"), list):
         raise VexValidationError(
             "Malformed vulnerability policy: expected JSON object with 'reviewed_highs' list."
         )
 
-    policy_cves: set[str] = set()
+    policy_expiry_by_cve: dict[str, dt.date] = {}
     for item in policy_data["reviewed_highs"]:
         if not isinstance(item, dict):
             raise VexValidationError("Malformed policy reviewed_highs entry.")
         cid = _require_non_empty_str(item, "id", "policy.reviewed_highs")
         pol_exp = _require_iso_date(item, "expires", f"policy.reviewed_highs[{cid}]")
+        if cid in policy_expiry_by_cve:
+            raise VexValidationError(f"Duplicate CVE ID in policy reviewed_highs: {cid}")
+        policy_expiry_by_cve[cid] = pol_exp
+
+    vex_cves = frozenset(vex_summary.statements.keys())
+    missing_in_policy = sorted(vex_cves - frozenset(policy_expiry_by_cve.keys()))
+    if missing_in_policy:
+        raise VexValidationError(
+            f"Policy reconciliation failed: active OpenVEX CVE(s) missing from "
+            f"reviewed_highs: {missing_in_policy}"
+        )
+
+    for cid in sorted(vex_cves):
+        pol_exp = policy_expiry_by_cve[cid]
         if eval_date > pol_exp:
             raise VexValidationError(
                 f"Policy entry {cid} expired on {pol_exp.isoformat()} "
@@ -729,20 +1327,6 @@ def validate_policy_reconciliation(
                 f"Policy expiry for {cid} ({pol_exp.isoformat()}) is earlier than clearance "
                 f"expiry ({clearance_summary.expires.isoformat()})."
             )
-        policy_cves.add(cid)
-
-    if SPECIAL_AFFECTED_CVE not in policy_cves:
-        raise VexValidationError(
-            f"Policy reconciliation failed: {SPECIAL_AFFECTED_CVE} missing from reviewed_highs."
-        )
-
-    vex_cves = frozenset(vex_summary.statements.keys())
-    if policy_cves != vex_cves:
-        raise VexValidationError(
-            "Policy/OpenVEX CVE set mismatch: "
-            f"only_in_policy={sorted(policy_cves - vex_cves)}, "
-            f"only_in_vex={sorted(vex_cves - policy_cves)}"
-        )
 
 
 def validate_vex_bundle(
@@ -751,9 +1335,10 @@ def validate_vex_bundle(
     sbom_path: Path,
     provenance_path: Path,
     *,
-    expected_source_commit: str = EXPECTED_SOURCE_COMMIT,
-    expected_image_id: str = EXPECTED_IMAGE_ID,
-    expected_image_tar_sha256: str = EXPECTED_IMAGE_TAR_SHA256,
+    expected_source_commit: str | None = None,
+    expected_image_id: str | None = None,
+    expected_image_tar_sha256: str | None = None,
+    expected_rc_run_id: str | None = None,
 ) -> tuple[OpenVexSummary, TrivySummary]:
     """Run all VEX-1 core validations fail-closed against the supplied artifact paths."""
     vex_data = load_json(vex_path)
@@ -775,6 +1360,7 @@ def validate_vex_bundle(
         expected_source_commit=expected_source_commit,
         expected_image_id=expected_image_id,
         expected_image_tar_sha256=expected_image_tar_sha256,
+        expected_rc_run_id=expected_rc_run_id,
     )
 
     return vex_summary, trivy_summary
@@ -782,7 +1368,6 @@ def validate_vex_bundle(
 
 def format_core_pass_output(vex_summary: OpenVexSummary, trivy_summary: TrivySummary) -> str:
     """Format deterministic VEX-1 core key=value output."""
-    acl_status = vex_summary.statements[SPECIAL_AFFECTED_CVE].status
     lines = [
         "VEX_VALIDATION=PASS",
         f"CRITICAL={len(trivy_summary.critical_cves)}",
@@ -790,7 +1375,6 @@ def format_core_pass_output(vex_summary: OpenVexSummary, trivy_summary: TrivySum
         f"HIGH_ROWS={trivy_summary.high_rows}",
         f"NOT_AFFECTED={vex_summary.not_affected_count}",
         f"AFFECTED={vex_summary.affected_count}",
-        f"CVE_2026_54369_STATUS={acl_status}",
         "PUBLIC_RELEASE_CLEARANCE=NOT_EVALUATED",
     ]
     return "\n".join(lines)
@@ -824,11 +1408,68 @@ def main(argv: list[str] | None = None) -> int:
         help="Clearance validation mode (required with --clearance).",
     )
     parser.add_argument(
+        "--expected-commit",
+        default=None,
+        help="Optional 40-char Git commit SHA to enforce against clearance and provenance.",
+    )
+    parser.add_argument(
+        "--expected-tag",
+        default=None,
+        help="Optional semantic version tag (vX.Y.Z) to enforce against clearance.release.",
+    )
+    parser.add_argument(
+        "--expected-rc-run-id",
+        default=None,
+        help="Optional positive integer RC workflow run ID to enforce across clearance/provenance.",
+    )
+    parser.add_argument(
+        "--approval-evidence",
+        type=Path,
+        default=None,
+        help="Trusted GitHub PR review or signed-commit JSON (required in public-release mode).",
+    )
+    parser.add_argument(
+        "--rc-origin",
+        type=Path,
+        default=None,
+        help="Verified GitHub Actions RC run origin JSON (required in public-release mode).",
+    )
+    parser.add_argument(
+        "--rc-manifest",
+        type=Path,
+        default=None,
+        help="Path to _build/rc-manifest.json (required in public-release mode).",
+    )
+    parser.add_argument(
+        "--image-tar",
+        type=Path,
+        default=None,
+        help="Optional path to _build/image.tar for direct SHA-256 verification.",
+    )
+    parser.add_argument(
+        "--expected-repo",
+        default=APPROVED_REPOSITORY,
+        help=f"Expected GitHub repository full name (default: {APPROVED_REPOSITORY}).",
+    )
+    parser.add_argument(
         "--today",
         default=None,
         help="Optional ISO date (YYYY-MM-DD) override for deterministic expiry checks.",
     )
     args = parser.parse_args(argv)
+
+    if args.expected_commit is not None and not GIT_SHA_RE.match(args.expected_commit):
+        print(f"ERROR: Invalid --expected-commit SHA: {args.expected_commit!r}", file=sys.stderr)
+        return 2
+    if args.expected_tag is not None and not SEMVER_TAG_RE.match(args.expected_tag):
+        print(f"ERROR: Invalid --expected-tag semver: {args.expected_tag!r}", file=sys.stderr)
+        return 2
+    if args.expected_rc_run_id is not None and not RUN_ID_RE.match(args.expected_rc_run_id):
+        print(
+            f"ERROR: Invalid --expected-rc-run-id: {args.expected_rc_run_id!r}",
+            file=sys.stderr,
+        )
+        return 2
 
     # VEX-1 core mode (no --clearance provided)
     if args.clearance is None:
@@ -840,7 +1481,11 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         try:
             vex_summary, trivy_summary = validate_vex_bundle(
-                args.vex, args.trivy, args.sbom, args.provenance
+                args.vex,
+                args.trivy,
+                args.sbom,
+                args.provenance,
+                expected_source_commit=args.expected_commit,
             )
         except VexValidationError as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
@@ -865,6 +1510,8 @@ def main(argv: list[str] | None = None) -> int:
         eval_date = dt.datetime.now(dt.UTC).date()
 
     try:
+        vex_data = load_json(args.vex)
+        vex_summary = validate_openvex_document(vex_data)
         clearance_data = load_json(args.clearance)
         clearance_summary = validate_clearance_metadata(
             clearance_data,
@@ -873,6 +1520,10 @@ def main(argv: list[str] | None = None) -> int:
             sbom_path=args.sbom,
             provenance_path=args.provenance,
             eval_date=eval_date,
+            vex_summary=vex_summary,
+            expected_commit=args.expected_commit,
+            expected_tag=args.expected_tag,
+            expected_rc_run_id=args.expected_rc_run_id,
         )
         vex_summary, trivy_summary = validate_vex_bundle(
             args.vex,
@@ -882,9 +1533,98 @@ def main(argv: list[str] | None = None) -> int:
             expected_source_commit=clearance_summary.artifact_source_commit,
             expected_image_id=clearance_summary.image_id,
             expected_image_tar_sha256=clearance_summary.image_artifact_sha256,
+            expected_rc_run_id=args.expected_rc_run_id or clearance_summary.rc_workflow_run_id,
         )
         policy_data = load_json(args.policy)
         validate_policy_reconciliation(policy_data, vex_summary, clearance_summary, eval_date)
+        if args.mode == "public-release":
+            if (
+                clearance_summary.approval_state == "PUBLIC_RELEASE_CLEARANCE_GRANTED"
+                and clearance_summary.public_clearance_granted
+            ):
+                if args.approval_evidence is None:
+                    raise VexValidationError(
+                        "Missing --approval-evidence: JSON clearance alone cannot prove "
+                        "independent review in public-release mode."
+                    )
+                if args.rc_origin is None:
+                    raise VexValidationError(
+                        "Missing --rc-origin: verified GitHub Actions RC origin is required "
+                        "in public-release mode."
+                    )
+                if args.rc_manifest is None:
+                    raise VexValidationError(
+                        "Missing --rc-manifest: _build/rc-manifest.json is required "
+                        "in public-release mode."
+                    )
+                resolved_commit = args.expected_commit or clearance_summary.artifact_source_commit
+                resolved_tag = args.expected_tag or clearance_summary.release
+                resolved_run_id = args.expected_rc_run_id or clearance_summary.rc_workflow_run_id
+                if resolved_run_id is None:
+                    raise VexValidationError(
+                        "Missing rc_workflow_run_id for public-release origin verification."
+                    )
+                origin_data = load_json(args.rc_origin)
+                validate_rc_origin_evidence(
+                    origin_data,
+                    clearance_summary,
+                    expected_repo=args.expected_repo,
+                    expected_commit=resolved_commit,
+                    expected_tag=resolved_tag,
+                    expected_rc_run_id=resolved_run_id,
+                )
+                validate_rc_manifest(
+                    args.rc_manifest,
+                    clearance_summary,
+                    sbom_path=args.sbom,
+                    trivy_path=args.trivy,
+                    provenance_path=args.provenance,
+                    image_tar_path=args.image_tar,
+                    expected_repo=args.expected_repo,
+                    expected_commit=resolved_commit,
+                    expected_tag=resolved_tag,
+                    expected_rc_run_id=resolved_run_id,
+                    require_clearance_manifest_hash=True,
+                )
+                evidence_data = load_json(args.approval_evidence)
+                validate_approval_evidence(evidence_data, clearance_summary)
+        else:
+            if args.rc_origin is not None:
+                resolved_commit = args.expected_commit or clearance_summary.artifact_source_commit
+                resolved_tag = args.expected_tag or clearance_summary.release
+                resolved_run_id = args.expected_rc_run_id or clearance_summary.rc_workflow_run_id
+                if resolved_run_id is None:
+                    raise VexValidationError("Missing rc_workflow_run_id for RC origin check.")
+                validate_rc_origin_evidence(
+                    load_json(args.rc_origin),
+                    clearance_summary,
+                    expected_repo=args.expected_repo,
+                    expected_commit=resolved_commit,
+                    expected_tag=resolved_tag,
+                    expected_rc_run_id=resolved_run_id,
+                )
+            if args.rc_manifest is not None:
+                resolved_commit = args.expected_commit or clearance_summary.artifact_source_commit
+                resolved_tag = args.expected_tag or clearance_summary.release
+                resolved_run_id = args.expected_rc_run_id or clearance_summary.rc_workflow_run_id
+                if resolved_run_id is None:
+                    raise VexValidationError("Missing rc_workflow_run_id for RC manifest check.")
+                validate_rc_manifest(
+                    args.rc_manifest,
+                    clearance_summary,
+                    sbom_path=args.sbom,
+                    trivy_path=args.trivy,
+                    provenance_path=args.provenance,
+                    image_tar_path=args.image_tar,
+                    expected_repo=args.expected_repo,
+                    expected_commit=resolved_commit,
+                    expected_tag=resolved_tag,
+                    expected_rc_run_id=resolved_run_id,
+                    require_clearance_manifest_hash=False,
+                )
+            if args.approval_evidence is not None:
+                evidence_data = load_json(args.approval_evidence)
+                validate_approval_evidence(evidence_data, clearance_summary)
     except VexValidationError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         print("VEX_VALIDATION=FAIL")

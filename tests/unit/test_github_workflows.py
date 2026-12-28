@@ -11,6 +11,7 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+PREPARE_RC_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "prepare-release-candidate.yml"
 RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release-ghcr.yml"
 DOCKERFILE = REPO_ROOT / "Dockerfile"
 GITLEAKS_CONFIG = REPO_ROOT / ".gitleaks.toml"
@@ -44,7 +45,7 @@ def _collect_uses(wf: dict[str, Any]) -> list[str]:
 
 
 def test_all_github_actions_pinned_by_full_40_char_sha() -> None:
-    for wf_path in (CI_WORKFLOW, RELEASE_WORKFLOW):
+    for wf_path in (CI_WORKFLOW, PREPARE_RC_WORKFLOW, RELEASE_WORKFLOW):
         wf = _load_yaml(wf_path)
         uses_list = _collect_uses(wf)
         assert uses_list, f"No actions found in {wf_path.name}"
@@ -84,6 +85,36 @@ def test_ci_workflow_triggers_least_privilege_and_security_gates() -> None:
     assert "CRITICAL,HIGH" in raw
 
 
+def test_prepare_rc_workflow_builds_once_without_publishing() -> None:
+    raw = PREPARE_RC_WORKFLOW.read_text(encoding="utf-8")
+    wf = _load_yaml(PREPARE_RC_WORKFLOW)
+    triggers = _workflow_triggers(wf)
+
+    assert list(triggers.keys()) == ["workflow_dispatch"]
+    inputs = triggers["workflow_dispatch"]["inputs"]
+    assert {"release_tag", "authorize_rc"}.issubset(inputs.keys())
+    assert wf["permissions"] == {"contents": "read"}
+    assert wf["concurrency"]["cancel-in-progress"] is False
+
+    jobs = wf["jobs"]
+    assert set(jobs.keys()) == {"prepare-rc"}
+    rc_job = jobs["prepare-rc"]
+    assert rc_job["permissions"] == {"contents": "read"}
+    rc_script = "\n".join(str(s.get("run", "")) for s in rc_job["steps"])
+    assert "PREPARE-RELEASE-CANDIDATE" in rc_script
+    assert "docker buildx build" in rc_script
+    assert "evaluate_container_vulnerabilities.py" in rc_script
+    assert "rc-manifest.json" in rc_script
+    assert "verified-rc-bundle" in raw
+    assert "retention-days: 30" in raw
+    assert "packages: write" not in raw
+    assert "id-token: write" not in raw
+    assert "skopeo" not in raw.lower()
+    assert "kubectl" not in raw
+    assert "--ignore-unfixed" not in raw
+    assert ":latest" not in raw
+
+
 def test_release_workflow_manual_only_clearance_gated_and_same_artifact_promotion() -> None:
     raw = RELEASE_WORKFLOW.read_text(encoding="utf-8")
     wf = _load_yaml(RELEASE_WORKFLOW)
@@ -93,6 +124,7 @@ def test_release_workflow_manual_only_clearance_gated_and_same_artifact_promotio
     assert list(triggers.keys()) == ["workflow_dispatch"]
     inputs = triggers["workflow_dispatch"]["inputs"]
     assert "release_tag" in inputs
+    assert "rc_run_id" in inputs
     assert "authorize_release" in inputs
 
     # Zero default workflow permissions; strictly scoped per job
@@ -104,30 +136,56 @@ def test_release_workflow_manual_only_clearance_gated_and_same_artifact_promotio
     assert conc["cancel-in-progress"] is False
 
     jobs = wf["jobs"]
-    assert set(jobs.keys()) == {"build-and-validate", "publish-ghcr", "attest-and-sign"}
+    assert set(jobs.keys()) == {"verify-approved-rc", "publish-ghcr", "attest-and-sign"}
 
-    build_job = jobs["build-and-validate"]
-    assert build_job["permissions"] == {"contents": "read"}
-    assert set(build_job["outputs"].keys()) == {
+    # No rebuild allowed anywhere in release-ghcr.yml
+    assert "docker build" not in raw
+
+    verify_job = jobs["verify-approved-rc"]
+    assert verify_job["permissions"] == {
+        "contents": "read",
+        "actions": "read",
+        "pull-requests": "read",
+    }
+    assert set(verify_job["outputs"].keys()) == {
         "image_tar_sha256",
         "source_commit_sha",
         "workflow_run_id",
+        "rc_workflow_run_id",
     }
-    build_script = "\n".join(str(s.get("run", "")) for s in build_job["steps"])
-    assert "PUBLISH-GHCR-RELEASE" in build_script
-    assert 'REF_TYPE}" != "tag"' in build_script
-    assert "evaluate_container_vulnerabilities.py" in build_script
-    assert "validate_vex_clearance.py" in build_script
-    assert "--mode public-release" in build_script
-    assert "sha256sum _build/image.tar > _build/image.tar.sha256" in build_script
-    assert "--config /repo/.gitleaks.toml" in build_script
+    verify_script = "\n".join(str(s.get("run", "")) for s in verify_job["steps"])
+    assert "PUBLISH-GHCR-RELEASE" in verify_script
+    assert 'REF_TYPE}" != "tag"' in verify_script
+    assert "evaluate_container_vulnerabilities.py" in verify_script
+    assert "validate_vex_clearance.py" in verify_script
+    assert "--mode public-release" in verify_script
+    assert "--expected-rc-run-id" in verify_script
+    assert "--approval-evidence" in verify_script
+    assert "--rc-origin" in verify_script
+    assert "--rc-manifest" in verify_script
+    assert "--image-tar" in verify_script
+    assert "verify_rc_run_origin" in verify_script
+    assert "evaluate_github_approval_evidence" in verify_script
+    assert "sha256sum -c _build/image.tar.sha256" in verify_script
+
+    # RC origin verification must run BEFORE actions/download-artifact
+    step_names = [str(s.get("name", "")) for s in verify_job["steps"]]
+    origin_idx = next(i for i, n in enumerate(step_names) if "originating RC workflow run" in n)
+    dl_idx = next(
+        i for i, n in enumerate(step_names) if "Download immutable verified-rc-bundle" in n
+    )
+    assert origin_idx < dl_idx, "RC workflow origin must be verified before downloading artifacts"
 
     pub_job = jobs["publish-ghcr"]
-    assert pub_job["needs"] == ["build-and-validate"]
+    assert pub_job["needs"] == ["verify-approved-rc"]
     assert pub_job["runs-on"] == "ubuntu-latest"
     assert "container" not in pub_job
     assert pub_job["environment"] == "ghcr-release"
-    assert pub_job["permissions"] == {"contents": "read", "packages": "write"}
+    assert pub_job["permissions"] == {
+        "contents": "read",
+        "actions": "read",
+        "packages": "write",
+    }
     pub_script = "\n".join(str(s.get("run", "")) for s in pub_job["steps"])
     assert "podman run --rm --userns=keep-id" in pub_script
     assert "publish_ghcr_release.py" in pub_script
@@ -139,19 +197,19 @@ def test_release_workflow_manual_only_clearance_gated_and_same_artifact_promotio
     )
     assert (
         pub_step["env"]["EXPECTED_IMAGE_TAR_SHA256"]
-        == "${{ needs.build-and-validate.outputs.image_tar_sha256 }}"
+        == "${{ needs.verify-approved-rc.outputs.image_tar_sha256 }}"
     )
     assert (
         pub_step["env"]["EXPECTED_SOURCE_COMMIT_SHA"]
-        == "${{ needs.build-and-validate.outputs.source_commit_sha }}"
+        == "${{ needs.verify-approved-rc.outputs.source_commit_sha }}"
     )
     assert (
         pub_step["env"]["EXPECTED_WORKFLOW_RUN_ID"]
-        == "${{ needs.build-and-validate.outputs.workflow_run_id }}"
+        == "${{ needs.verify-approved-rc.outputs.workflow_run_id }}"
     )
 
     sign_job = jobs["attest-and-sign"]
-    assert set(sign_job["needs"]) == {"build-and-validate", "publish-ghcr"}
+    assert set(sign_job["needs"]) == {"verify-approved-rc", "publish-ghcr"}
     assert sign_job["environment"] == "ghcr-release"
     assert sign_job["permissions"] == {
         "contents": "read",
@@ -184,7 +242,7 @@ def test_dockerfile_declares_oci_metadata_labels() -> None:
 
 
 def test_all_workflow_container_tool_images_are_digest_pinned() -> None:
-    for wf_path in (CI_WORKFLOW, RELEASE_WORKFLOW):
+    for wf_path in (CI_WORKFLOW, PREPARE_RC_WORKFLOW, RELEASE_WORKFLOW):
         wf = _load_yaml(wf_path)
         env = wf.get("env", {})
         image_keys = [k for k in env if k.endswith("_IMAGE")]

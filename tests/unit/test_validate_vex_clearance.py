@@ -1,9 +1,10 @@
-"""Deterministic unit tests for the core fail-closed OpenVEX validator (VEX-1)."""
+"""Deterministic unit tests for the fail-closed OpenVEX and clearance validator."""
 
 from __future__ import annotations
 
 import copy
 import hashlib
+import importlib.util
 import json
 import subprocess
 import sys
@@ -18,55 +19,86 @@ CLEARANCE_PATH = REPO_ROOT / "security" / "v1-container-clearance.json"
 POLICY_PATH = REPO_ROOT / "security" / "container-vulnerability-policy.json"
 VALIDATOR = REPO_ROOT / "scripts" / "ci" / "validate_vex_clearance.py"
 
-EXPECTED_IMAGE_ID = "sha256:dc1489e6ebb67dc75c308abd341940fac3561b37f63cdfe6139cfc2b9e86f465"
-EXPECTED_SOURCE_COMMIT = "6127a5c40eb2e9425df0a37d5a953d9ae323989c"
-EXPECTED_IMAGE_TAR_SHA256 = "a0e894f4bb79e3eba47ff323326d77da792f9c96a1405cac6998055f8d823196"
+_spec = importlib.util.spec_from_file_location("validate_vex_clearance", VALIDATOR)
+assert _spec is not None and _spec.loader is not None
+_validator_mod = importlib.util.module_from_spec(_spec)
+sys.modules["validate_vex_clearance"] = _validator_mod
+_spec.loader.exec_module(_validator_mod)
+
+TEST_REPO = "idsiaducki/sas-ram-mcp"
+TEST_COMMIT = "9cda96c8d722ec9639ef37fe2d1af7d138cafbeb"
+TEST_TAG = "v1.0.0"
+TEST_RC_RUN_ID = "123456789"
+TEST_IMAGE_ID = "sha256:" + ("1" * 64)
+TEST_PRODUCT_ID = f"urn:sas-ram-mcp:oci-config:{TEST_IMAGE_ID}"
+TEST_TAR_BYTES = b"synthetic-distroless-image-tar-payload"
+TEST_TAR_SHA256 = hashlib.sha256(TEST_TAR_BYTES).hexdigest()
+TEST_LIBC6_PURL = "pkg:deb/debian/libc6@2.41-12%2Bdeb13u6?arch=amd64&distro=debian-13.8"
+TEST_BUILDER_IMG = "python:3.12-slim-trixie@sha256:" + ("3" * 64)
+TEST_RUNTIME_IMG = "gcr.io/distroless/cc-debian13:nonroot@sha256:" + ("4" * 64)
 
 
-def _load_canonical_vex() -> dict[str, Any]:
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _load_repo_vex() -> dict[str, Any]:
     return json.loads(VEX_PATH.read_text(encoding="utf-8"))
 
 
-def _build_matching_artifacts(
-    vex: dict[str, Any],
-) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
-    """Construct minimal Trivy, SBOM, and provenance fixtures matching canonical VEX."""
-    vulns: list[dict[str, Any]] = []
-    seen_purls: set[str] = set()
-    sbom_components: list[dict[str, Any]] = []
+def _load_repo_clearance() -> dict[str, Any]:
+    return json.loads(CLEARANCE_PATH.read_text(encoding="utf-8"))
 
+
+def _load_repo_policy() -> dict[str, Any]:
+    return json.loads(POLICY_PATH.read_text(encoding="utf-8"))
+
+
+def _make_bound_distroless_bundle(
+    tmp_path: Path,
+    *,
+    approval_state: str = "READY_FOR_INDEPENDENT_REVIEW",
+    granted: bool = False,
+    reviewer_identity: str | None = None,
+    decision: str | None = None,
+    decision_date: str | None = None,
+    granted_date: str | None = None,
+    granted_by_role: str | None = None,
+    rc_run_id: str = TEST_RC_RUN_ID,
+    release_tag: str = TEST_TAG,
+    vex_overrides: dict[str, Any] | None = None,
+    trivy_vulns: list[dict[str, Any]] | None = None,
+    policy_overrides: dict[str, Any] | None = None,
+    approval_evidence_overrides: dict[str, Any] | None = None,
+) -> dict[str, Path]:
+    """Create a complete bound Distroless release-candidate artifact bundle in tmp_path."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    vex = _load_repo_vex()
     for stmt in vex["statements"]:
-        cve = stmt["vulnerability"]["name"]
         for prod in stmt["products"]:
-            for sub in prod["subcomponents"]:
-                purl = sub["@id"]
-                pkg_part = purl.split("pkg:deb/debian/", 1)[1].split("?", 1)[0]
-                pkg_name, pkg_ver = pkg_part.split("@", 1)
-                vulns.append(
-                    {
-                        "VulnerabilityID": cve,
-                        "PkgName": pkg_name,
-                        "InstalledVersion": pkg_ver.replace("%2B", "+"),
-                        "FixedVersion": "",
-                        "Status": "affected",
-                        "Severity": "HIGH",
-                    }
-                )
-                if purl not in seen_purls:
-                    seen_purls.add(purl)
-                    sbom_components.append(
-                        {
-                            "type": "library",
-                            "name": pkg_name,
-                            "version": pkg_ver.replace("%2B", "+"),
-                            "purl": purl,
-                        }
-                    )
+            prod["@id"] = TEST_PRODUCT_ID
+            prod["hashes"] = {"sha-256": TEST_TAR_SHA256}
+    if vex_overrides:
+        vex.update(vex_overrides)
 
+    vulns = (
+        trivy_vulns
+        if trivy_vulns is not None
+        else [
+            {
+                "VulnerabilityID": "CVE-2026-146838",
+                "PkgName": "libc6",
+                "InstalledVersion": "2.41-12+deb13u6",
+                "FixedVersion": "",
+                "Status": "affected",
+                "Severity": "HIGH",
+            }
+        ]
+    )
     trivy = {
         "SchemaVersion": 2,
         "ArtifactName": "_build/image.tar",
-        "Metadata": {"ImageID": EXPECTED_IMAGE_ID},
+        "Metadata": {"ImageID": TEST_IMAGE_ID},
         "Results": [
             {
                 "Target": "_build/image.tar (debian 13.8)",
@@ -83,70 +115,182 @@ def _build_matching_artifacts(
             "component": {
                 "name": "_build/image.tar",
                 "properties": [
-                    {"name": "aquasecurity:trivy:ImageID", "value": EXPECTED_IMAGE_ID},
+                    {"name": "aquasecurity:trivy:ImageID", "value": TEST_IMAGE_ID},
                 ],
             }
         },
-        "components": sbom_components,
+        "components": [
+            {
+                "type": "library",
+                "name": "libc6",
+                "version": "2.41-12+deb13u6",
+                "purl": TEST_LIBC6_PURL,
+            }
+        ],
     }
     provenance = {
         "schema": "slsa-compatible-provenance-metadata/v1",
         "subject": {
-            "name": "sas-ram-mcp:sha-6127a5c4",
-            "digest": {"sha256": EXPECTED_IMAGE_TAR_SHA256},
+            "name": f"ghcr.io/idsiaducki/sas-ram-mcp:sha-{TEST_COMMIT}",
+            "digest": {"sha256": TEST_TAR_SHA256},
         },
         "buildDefinition": {
             "buildType": "https://slsa.dev/container-based-build/v1",
             "externalParameters": {
-                "source_commit_sha": EXPECTED_SOURCE_COMMIT,
+                "source_commit_sha": TEST_COMMIT,
                 "dockerfile": "Dockerfile",
                 "lockfile": "requirements.lock",
             },
         },
+        "runDetails": {
+            "builder": {"id": f"github-actions:{rc_run_id}"},
+            "metadata": {"finishedOn": "2026-12-28T00:00:00Z"},
+        },
     }
-    return trivy, sbom, provenance
+    policy = _load_repo_policy()
+    if policy_overrides:
+        policy.update(policy_overrides)
+
+    vex_f = tmp_path / "vex.json"
+    trivy_f = tmp_path / "trivy.json"
+    sbom_f = tmp_path / "sbom.json"
+    prov_f = tmp_path / "provenance.json"
+    policy_f = tmp_path / "policy.json"
+    clearance_f = tmp_path / "clearance.json"
+    image_tar_f = tmp_path / "image.tar"
+    rc_manifest_f = tmp_path / "rc-manifest.json"
+    rc_origin_f = tmp_path / "rc-origin.json"
+
+    image_tar_f.write_bytes(TEST_TAR_BYTES)
+    vex_f.write_text(json.dumps(vex, indent=2) + "\n", encoding="utf-8")
+    trivy_f.write_text(json.dumps(trivy, indent=2) + "\n", encoding="utf-8")
+    sbom_f.write_text(json.dumps(sbom, indent=2) + "\n", encoding="utf-8")
+    prov_f.write_text(json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
+    policy_f.write_text(json.dumps(policy, indent=2) + "\n", encoding="utf-8")
+
+    rc_manifest = {
+        "schema_version": 1,
+        "generated_at": "2026-12-28T00:00:00Z",
+        "source_repository": TEST_REPO,
+        "source_commit_sha": TEST_COMMIT,
+        "release_tag": release_tag,
+        "rc_workflow_run_id": rc_run_id,
+        "image_id": TEST_IMAGE_ID,
+        "image_artifact_sha256": TEST_TAR_SHA256,
+        "sbom_sha256": _sha256_bytes(sbom_f.read_bytes()),
+        "trivy_sha256": _sha256_bytes(trivy_f.read_bytes()),
+        "provenance_sha256": _sha256_bytes(prov_f.read_bytes()),
+        "builder_image": TEST_BUILDER_IMG,
+        "runtime_image": TEST_RUNTIME_IMG,
+        "cve_policy_decision": "PASS_WITH_REVIEWED_HIGH_RISK",
+    }
+    rc_manifest_f.write_text(json.dumps(rc_manifest, indent=2) + "\n", encoding="utf-8")
+
+    rc_origin = {
+        "schema_version": 1,
+        "verified": True,
+        "repository": TEST_REPO,
+        "repository_is_fork": False,
+        "workflow_path": ".github/workflows/prepare-release-candidate.yml",
+        "event": "workflow_dispatch",
+        "status": "completed",
+        "conclusion": "success",
+        "rc_workflow_run_id": rc_run_id,
+        "head_sha": TEST_COMMIT,
+        "head_branch": release_tag,
+    }
+    rc_origin_f.write_text(json.dumps(rc_origin, indent=2) + "\n", encoding="utf-8")
+
+    clearance = _load_repo_clearance()
+    clearance["release"] = release_tag
+    clearance["approval_state"] = approval_state
+    clearance["artifact_binding"].update(
+        {
+            "artifact_source_commit": TEST_COMMIT,
+            "assessment_repository_commit": TEST_COMMIT,
+            "rc_workflow_run_id": rc_run_id,
+            "rc_manifest_sha256": _sha256_bytes(rc_manifest_f.read_bytes()),
+            "image_id": TEST_IMAGE_ID,
+            "image_artifact_sha256": TEST_TAR_SHA256,
+            "vex_sha256": _sha256_bytes(vex_f.read_bytes()),
+            "sbom_sha256": _sha256_bytes(sbom_f.read_bytes()),
+            "trivy_sha256": _sha256_bytes(trivy_f.read_bytes()),
+            "provenance_sha256": _sha256_bytes(prov_f.read_bytes()),
+        }
+    )
+    clearance["independent_review"].update(
+        {
+            "reviewer_identity": reviewer_identity,
+            "decision": decision,
+            "decision_date": decision_date,
+        }
+    )
+    clearance["public_release_clearance"].update(
+        {
+            "granted": granted,
+            "granted_date": granted_date,
+            "granted_by_role": granted_by_role,
+        }
+    )
+    clearance_f.write_text(json.dumps(clearance, indent=2) + "\n", encoding="utf-8")
+
+    pr_head = "c" * 40
+    merge_sha = "b" * 40
+    evidence: dict[str, Any] = {
+        "schema_version": 1,
+        "verification_method": "github_pr_review",
+        "verified": True,
+        "approval_branch": "release-approvals",
+        "approval_branch_head": merge_sha,
+        "approval_commit_sha": merge_sha,
+        "pull_request_number": 7,
+        "pr_merged": True,
+        "pr_head_sha": pr_head,
+        "merge_commit_sha": merge_sha,
+        "reviewed_commit_sha": pr_head,
+        "submitter": "idsiaducki",
+        "source_commit_author": "idsiaducki",
+        "release_dispatcher": "idsiaducki",
+        "verified_reviewer": reviewer_identity or "independent-reviewer",
+        "approval_state": "APPROVED",
+        "reviewed_files": [
+            f"approvals/{release_tag}/clearance.json",
+            f"approvals/{release_tag}/openvex.json",
+        ],
+    }
+    if approval_evidence_overrides:
+        evidence.update(approval_evidence_overrides)
+    evidence_f = tmp_path / "approval-evidence.json"
+    evidence_f.write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
+
+    return {
+        "vex": vex_f,
+        "trivy": trivy_f,
+        "sbom": sbom_f,
+        "provenance": prov_f,
+        "policy": policy_f,
+        "clearance": clearance_f,
+        "evidence": evidence_f,
+        "rc_manifest": rc_manifest_f,
+        "rc_origin": rc_origin_f,
+        "image_tar": image_tar_f,
+    }
 
 
-def _write_bundle(
-    tmp_path: Path,
-    vex: dict[str, Any] | str,
-    trivy: dict[str, Any],
-    sbom: dict[str, Any],
-    provenance: dict[str, Any],
-) -> tuple[Path, Path, Path, Path]:
-    vex_file = tmp_path / "vex.json"
-    trivy_file = tmp_path / "trivy.json"
-    sbom_file = tmp_path / "sbom.json"
-    prov_file = tmp_path / "provenance.json"
-
-    if isinstance(vex, str):
-        vex_file.write_text(vex, encoding="utf-8")
-    else:
-        vex_file.write_text(json.dumps(vex, indent=2) + "\n", encoding="utf-8")
-    trivy_file.write_text(json.dumps(trivy, indent=2) + "\n", encoding="utf-8")
-    sbom_file.write_text(json.dumps(sbom, indent=2) + "\n", encoding="utf-8")
-    prov_file.write_text(json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
-    return vex_file, trivy_file, sbom_file, prov_file
-
-
-def _run_validator(
-    vex_file: Path,
-    trivy_file: Path,
-    sbom_file: Path,
-    prov_file: Path,
-) -> subprocess.CompletedProcess[str]:
+def _run_vex1(bundle: dict[str, Path], *extra: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
             sys.executable,
             str(VALIDATOR),
             "--vex",
-            str(vex_file),
+            str(bundle["vex"]),
             "--trivy",
-            str(trivy_file),
+            str(bundle["trivy"]),
             "--sbom",
-            str(sbom_file),
+            str(bundle["sbom"]),
             "--provenance",
-            str(prov_file),
+            str(bundle["provenance"]),
+            *extra,
         ],
         capture_output=True,
         text=True,
@@ -154,713 +298,741 @@ def _run_validator(
     )
 
 
-def _find_stmt(vex: dict[str, Any], cve_id: str) -> dict[str, Any]:
-    for stmt in vex["statements"]:
-        if stmt["vulnerability"]["name"] == cve_id:
-            return stmt
-    raise AssertionError(f"Statement {cve_id} not found")
-
-
-# 1, 27, 29, 30: Canonical VEX passes, valid RFC3339 timestamps pass,
-# PUBLIC_RELEASE_CLEARANCE=NOT_EVALUATED is emitted, and raw Trivy JSON stays untouched.
-def test_canonical_vex_passes_and_preserves_raw_trivy(tmp_path: Path) -> None:
-    vex = _load_canonical_vex()
-    trivy, sbom, prov = _build_matching_artifacts(vex)
-    vex_f, trivy_f, sbom_f, prov_f = _write_bundle(tmp_path, vex, trivy, sbom, prov)
-    trivy_before = trivy_f.read_bytes()
-
-    proc = _run_validator(vex_f, trivy_f, sbom_f, prov_f)
-
-    assert proc.returncode == 0, proc.stderr
-    assert "VEX_VALIDATION=PASS" in proc.stdout
-    assert "CRITICAL=0" in proc.stdout
-    assert "HIGH_UNIQUE=13" in proc.stdout
-    assert "NOT_AFFECTED=12" in proc.stdout
-    assert "AFFECTED=1" in proc.stdout
-    assert "CVE_2026_54369_STATUS=affected" in proc.stdout
-    assert "PUBLIC_RELEASE_CLEARANCE=NOT_EVALUATED" in proc.stdout
-    assert trivy_f.read_bytes() == trivy_before
-
-
-# 2: Invalid @context fails.
-def test_invalid_context_fails(tmp_path: Path) -> None:
-    vex = _load_canonical_vex()
-    trivy, sbom, prov = _build_matching_artifacts(vex)
-    vex["@context"] = "https://openvex.dev/ns/v0.1.0"
-    proc = _run_validator(*_write_bundle(tmp_path, vex, trivy, sbom, prov))
-    assert proc.returncode == 1
-    assert "@context" in proc.stderr
-
-
-# 3: Malformed JSON fails.
-def test_malformed_json_fails(tmp_path: Path) -> None:
-    vex = _load_canonical_vex()
-    trivy, sbom, prov = _build_matching_artifacts(vex)
-    proc = _run_validator(*_write_bundle(tmp_path, "{not-valid-json", trivy, sbom, prov))
-    assert proc.returncode == 1
-    assert "VEX_VALIDATION=FAIL" in proc.stdout
-
-
-# 4: Missing statements fails.
-@pytest.mark.parametrize("bad_statements", [[], None])
-def test_missing_or_empty_statements_fails(tmp_path: Path, bad_statements: Any) -> None:
-    vex = _load_canonical_vex()
-    trivy, sbom, prov = _build_matching_artifacts(vex)
-    if bad_statements is None:
-        vex.pop("statements")
-    else:
-        vex["statements"] = bad_statements
-    proc = _run_validator(*_write_bundle(tmp_path, vex, trivy, sbom, prov))
-    assert proc.returncode == 1
-    assert "statements" in proc.stderr
-
-
-# 5: Duplicate CVE fails.
-def test_duplicate_cve_fails(tmp_path: Path) -> None:
-    vex = _load_canonical_vex()
-    trivy, sbom, prov = _build_matching_artifacts(vex)
-    vex["statements"].append(copy.deepcopy(vex["statements"][0]))
-    proc = _run_validator(*_write_bundle(tmp_path, vex, trivy, sbom, prov))
-    assert proc.returncode == 1
-    assert "duplicate" in proc.stderr.lower()
-
-
-# 6: Missing expected HIGH fails.
-def test_missing_expected_high_fails(tmp_path: Path) -> None:
-    vex = _load_canonical_vex()
-    trivy, sbom, prov = _build_matching_artifacts(vex)
-    vex["statements"] = [
-        s for s in vex["statements"] if s["vulnerability"]["name"] != "CVE-2026-9538"
-    ]
-    proc = _run_validator(*_write_bundle(tmp_path, vex, trivy, sbom, prov))
-    assert proc.returncode == 1
-    assert "CVE-2026-9538" in proc.stderr
-
-
-# 7: Extra VEX CVE fails.
-def test_extra_vex_cve_fails(tmp_path: Path) -> None:
-    vex = _load_canonical_vex()
-    trivy, sbom, prov = _build_matching_artifacts(vex)
-    extra = copy.deepcopy(_find_stmt(vex, "CVE-2026-9538"))
-    extra["vulnerability"]["name"] = "CVE-2026-999999"
-    vex["statements"].append(extra)
-    proc = _run_validator(*_write_bundle(tmp_path, vex, trivy, sbom, prov))
-    assert proc.returncode == 1
-    assert "CVE-2026-999999" in proc.stderr
-
-
-# 8: New Trivy HIGH fails.
-def test_new_trivy_high_fails(tmp_path: Path) -> None:
-    vex = _load_canonical_vex()
-    trivy, sbom, prov = _build_matching_artifacts(vex)
-    trivy["Results"][0]["Vulnerabilities"].append(
-        {
-            "VulnerabilityID": "CVE-2026-888888",
-            "PkgName": "openssl",
-            "InstalledVersion": "3.5.9-1~deb13u1",
-            "FixedVersion": "",
-            "Status": "affected",
-            "Severity": "HIGH",
-        }
-    )
-    proc = _run_validator(*_write_bundle(tmp_path, vex, trivy, sbom, prov))
-    assert proc.returncode == 1
-    assert "CVE-2026-888888" in proc.stderr
-
-
-# 9: Any Trivy CRITICAL fails.
-def test_any_trivy_critical_fails(tmp_path: Path) -> None:
-    vex = _load_canonical_vex()
-    trivy, sbom, prov = _build_matching_artifacts(vex)
-    trivy["Results"][0]["Vulnerabilities"].append(
-        {
-            "VulnerabilityID": "CVE-2026-777777",
-            "PkgName": "openssl",
-            "InstalledVersion": "3.5.9-1~deb13u1",
-            "FixedVersion": "",
-            "Status": "affected",
-            "Severity": "CRITICAL",
-        }
-    )
-    proc = _run_validator(*_write_bundle(tmp_path, vex, trivy, sbom, prov))
-    assert proc.returncode == 1
-    assert "CRITICAL" in proc.stderr
-
-
-# 10 & 11: Trivy FixedVersion appearing or Status=fixed fails.
-@pytest.mark.parametrize(
-    ("field", "value"),
-    [
-        ("FixedVersion", "3.5.9-2+deb13u1"),
-        ("Status", "fixed"),
-    ],
-)
-def test_trivy_fix_signal_fails(tmp_path: Path, field: str, value: str) -> None:
-    vex = _load_canonical_vex()
-    trivy, sbom, prov = _build_matching_artifacts(vex)
-    trivy["Results"][0]["Vulnerabilities"][0][field] = value
-    proc = _run_validator(*_write_bundle(tmp_path, vex, trivy, sbom, prov))
-    assert proc.returncode == 1
-    assert "Fixed-version guard" in proc.stderr
-
-
-# 12: Invalid status fails.
-def test_invalid_status_fails(tmp_path: Path) -> None:
-    vex = _load_canonical_vex()
-    trivy, sbom, prov = _build_matching_artifacts(vex)
-    _find_stmt(vex, "CVE-2026-9538")["status"] = "under_investigation"
-    proc = _run_validator(*_write_bundle(tmp_path, vex, trivy, sbom, prov))
-    assert proc.returncode == 1
-    assert "unsupported status" in proc.stderr
-
-
-# 13, 14, 15: not_affected justification & impact_statement guards.
-@pytest.mark.parametrize(
-    ("mutation", "expected_msg"),
-    [
-        ("drop_justification", "justification"),
-        ("drop_impact_statement", "impact_statement"),
-        ("bad_justification", "unsupported justification"),
-    ],
-)
-def test_not_affected_field_guards(tmp_path: Path, mutation: str, expected_msg: str) -> None:
-    vex = _load_canonical_vex()
-    trivy, sbom, prov = _build_matching_artifacts(vex)
-    stmt = _find_stmt(vex, "CVE-2026-107494")
-    if mutation == "drop_justification":
-        stmt.pop("justification")
-    elif mutation == "drop_impact_statement":
-        stmt.pop("impact_statement")
-    elif mutation == "bad_justification":
-        stmt["justification"] = "inline_mitigations_already_exist"
-    proc = _run_validator(*_write_bundle(tmp_path, vex, trivy, sbom, prov))
-    assert proc.returncode == 1
-    assert expected_msg in proc.stderr
-
-
-# 16, 17, 18: affected statement guards.
-@pytest.mark.parametrize(
-    ("mutation", "expected_msg"),
-    [
-        ("add_justification", "forbidden"),
-        ("drop_action_statement", "action_statement"),
-        ("drop_action_timestamp", "action_statement_timestamp"),
-    ],
-)
-def test_affected_field_guards(tmp_path: Path, mutation: str, expected_msg: str) -> None:
-    vex = _load_canonical_vex()
-    trivy, sbom, prov = _build_matching_artifacts(vex)
-    stmt = _find_stmt(vex, "CVE-2026-54369")
-    if mutation == "add_justification":
-        stmt["justification"] = "vulnerable_code_not_in_execute_path"
-    elif mutation == "drop_action_statement":
-        stmt.pop("action_statement")
-    elif mutation == "drop_action_timestamp":
-        stmt.pop("action_statement_timestamp")
-    proc = _run_validator(*_write_bundle(tmp_path, vex, trivy, sbom, prov))
-    assert proc.returncode == 1
-    assert expected_msg in proc.stderr
-
-
-# 19 & 20: CVE-2026-54369 special guard (missing or set to not_affected fails).
-def test_cve_2026_54369_missing_fails(tmp_path: Path) -> None:
-    vex = _load_canonical_vex()
-    trivy, sbom, prov = _build_matching_artifacts(vex)
-    vex["statements"] = [
-        s for s in vex["statements"] if s["vulnerability"]["name"] != "CVE-2026-54369"
-    ]
-    trivy["Results"][0]["Vulnerabilities"] = [
-        v
-        for v in trivy["Results"][0]["Vulnerabilities"]
-        if v["VulnerabilityID"] != "CVE-2026-54369"
-    ]
-    proc = _run_validator(*_write_bundle(tmp_path, vex, trivy, sbom, prov))
-    assert proc.returncode == 1
-    assert "CVE-2026-54369" in proc.stderr
-
-
-def test_cve_2026_54369_not_affected_fails(tmp_path: Path) -> None:
-    vex = _load_canonical_vex()
-    trivy, sbom, prov = _build_matching_artifacts(vex)
-    stmt = _find_stmt(vex, "CVE-2026-54369")
-    stmt["status"] = "not_affected"
-    stmt["justification"] = "vulnerable_code_not_in_execute_path"
-    stmt["impact_statement"] = "Attempted improper downgrade."
-    stmt.pop("action_statement")
-    stmt.pop("action_statement_timestamp")
-    proc = _run_validator(*_write_bundle(tmp_path, vex, trivy, sbom, prov))
-    assert proc.returncode == 1
-    assert "CVE-2026-54369" in proc.stderr
-
-
-# 21 & 22: Unknown SBOM PURL or wrong PURL version fails.
-@pytest.mark.parametrize(
-    "bad_purl",
-    [
-        "pkg:deb/debian/nonexistent-pkg@1.0.0?arch=amd64&distro=debian-13.8",
-        "pkg:deb/debian/perl-base@5.40.1-99%2Bdeb13u1?arch=amd64&distro=debian-13.8",
-    ],
-)
-def test_sbom_purl_mismatch_fails(tmp_path: Path, bad_purl: str) -> None:
-    vex = _load_canonical_vex()
-    trivy, sbom, prov = _build_matching_artifacts(vex)
-    _find_stmt(vex, "CVE-2026-9538")["products"][0]["subcomponents"][0]["@id"] = bad_purl
-    proc = _run_validator(*_write_bundle(tmp_path, vex, trivy, sbom, prov))
-    assert proc.returncode == 1
-    assert "SBOM PURL validation failed" in proc.stderr
-
-
-# 23, 24, 25, 26: Artifact-binding mismatches fail closed.
-@pytest.mark.parametrize(
-    ("target", "expected_msg"),
-    [
-        ("trivy_image_id", "Trivy Metadata.ImageID mismatch"),
-        ("sbom_image_id", "SBOM aquasecurity:trivy:ImageID mismatch"),
-        ("prov_commit", "source_commit_sha mismatch"),
-        ("prov_tar_sha", "subject.digest.sha256"),
-    ],
-)
-def test_artifact_binding_mismatch_fails(tmp_path: Path, target: str, expected_msg: str) -> None:
-    vex = _load_canonical_vex()
-    trivy, sbom, prov = _build_matching_artifacts(vex)
-    if target == "trivy_image_id":
-        trivy["Metadata"]["ImageID"] = "sha256:" + "0" * 64
-    elif target == "sbom_image_id":
-        sbom["metadata"]["component"]["properties"][0]["value"] = "sha256:" + "1" * 64
-    elif target == "prov_commit":
-        prov["buildDefinition"]["externalParameters"]["source_commit_sha"] = "0" * 40
-    elif target == "prov_tar_sha":
-        prov["subject"]["digest"]["sha256"] = "f" * 64
-    proc = _run_validator(*_write_bundle(tmp_path, vex, trivy, sbom, prov))
-    assert proc.returncode == 1
-    assert expected_msg in proc.stderr
-
-
-# 28: Bad or non-UTC timestamp fails.
-@pytest.mark.parametrize(
-    "bad_ts",
-    [
-        "2026-12-02",
-        "2026-12-02T12:00:00-03:00",
-        "2026-12-02T12:00:00",
-        "not-a-timestamp",
-    ],
-)
-def test_bad_or_non_utc_timestamp_fails(tmp_path: Path, bad_ts: str) -> None:
-    vex = _load_canonical_vex()
-    trivy, sbom, prov = _build_matching_artifacts(vex)
-    vex["timestamp"] = bad_ts
-    proc = _run_validator(*_write_bundle(tmp_path, vex, trivy, sbom, prov))
-    assert proc.returncode == 1
-    assert "UTC timestamp" in proc.stderr
-
-
-# =============================================================================
-# VEX-2: Clearance Metadata, Approval State Machine, Expiry & Policy Tests
-# =============================================================================
-
-
-def _sha256_file(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def _build_clearance_bundle(
-    tmp_path: Path,
-) -> tuple[dict[str, Any], dict[str, Any], Path, Path, Path, Path, Path, Path]:
-    """Write canonical VEX + matching artifacts + clearance + policy into tmp_path."""
-    vex = _load_canonical_vex()
-    trivy, sbom, prov = _build_matching_artifacts(vex)
-    vex_f, trivy_f, sbom_f, prov_f = _write_bundle(tmp_path, vex, trivy, sbom, prov)
-
-    clearance = json.loads(CLEARANCE_PATH.read_text(encoding="utf-8"))
-    clearance["artifact_binding"]["vex_sha256"] = _sha256_file(vex_f)
-    clearance["artifact_binding"]["sbom_sha256"] = _sha256_file(sbom_f)
-    clearance["artifact_binding"]["trivy_sha256"] = _sha256_file(trivy_f)
-    clearance["artifact_binding"]["provenance_sha256"] = _sha256_file(prov_f)
-
-    # Scope the historical 2026-12-02 clearance fixture's policy to the exact CVE set
-    # covered by the historical 2026-12-02 OpenVEX artifact so later internal CI policy
-    # additions do not break historical fixture tests (production Policy/OpenVEX parity
-    # remains strictly enforced by scripts/ci/validate_vex_clearance.py).
-    vex_cve_ids = {stmt["vulnerability"]["name"] for stmt in vex["statements"]}
-    policy = json.loads(POLICY_PATH.read_text(encoding="utf-8"))
-    policy["reviewed_highs"] = [
-        entry for entry in policy["reviewed_highs"] if entry["id"] in vex_cve_ids
-    ]
-
-    clearance_f = tmp_path / "clearance.json"
-    policy_f = tmp_path / "policy.json"
-    clearance_f.write_text(json.dumps(clearance, indent=2) + "\n", encoding="utf-8")
-    policy_f.write_text(json.dumps(policy, indent=2) + "\n", encoding="utf-8")
-    return clearance, policy, vex_f, clearance_f, trivy_f, sbom_f, prov_f, policy_f
-
-
-def _run_clearance_validator(
-    vex_f: Path,
-    clearance_f: Path,
-    trivy_f: Path,
-    sbom_f: Path,
-    prov_f: Path,
-    policy_f: Path,
+def _run_vex2(
+    bundle: dict[str, Path],
     *,
     mode: str = "candidate",
-    today: str = "2026-12-02",
+    today: str = "2026-12-28",
+    expected_commit: str | None = None,
+    expected_tag: str | None = None,
+    expected_rc_run_id: str | None = None,
+    include_evidence: bool = True,
+    include_rc_origin: bool = True,
+    include_rc_manifest: bool = True,
+    include_image_tar: bool = True,
 ) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [
-            sys.executable,
-            str(VALIDATOR),
-            "--vex",
-            str(vex_f),
-            "--clearance",
-            str(clearance_f),
-            "--trivy",
-            str(trivy_f),
-            "--sbom",
-            str(sbom_f),
-            "--provenance",
-            str(prov_f),
-            "--policy",
-            str(policy_f),
-            "--mode",
-            mode,
-            "--today",
-            today,
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
+    cmd = [
+        sys.executable,
+        str(VALIDATOR),
+        "--vex",
+        str(bundle["vex"]),
+        "--trivy",
+        str(bundle["trivy"]),
+        "--sbom",
+        str(bundle["sbom"]),
+        "--provenance",
+        str(bundle["provenance"]),
+        "--clearance",
+        str(bundle["clearance"]),
+        "--policy",
+        str(bundle["policy"]),
+        "--mode",
+        mode,
+        "--today",
+        today,
+    ]
+    if expected_commit is not None:
+        cmd.extend(["--expected-commit", expected_commit])
+    if expected_tag is not None:
+        cmd.extend(["--expected-tag", expected_tag])
+    if expected_rc_run_id is not None:
+        cmd.extend(["--expected-rc-run-id", expected_rc_run_id])
+    if include_evidence and "evidence" in bundle and mode == "public-release":
+        cmd.extend(["--approval-evidence", str(bundle["evidence"])])
+    if include_rc_origin and "rc_origin" in bundle and mode == "public-release":
+        cmd.extend(["--rc-origin", str(bundle["rc_origin"])])
+    if include_rc_manifest and "rc_manifest" in bundle and mode == "public-release":
+        cmd.extend(["--rc-manifest", str(bundle["rc_manifest"])])
+    if include_image_tar and "image_tar" in bundle and mode == "public-release":
+        cmd.extend(["--image-tar", str(bundle["image_tar"])])
+    return subprocess.run(cmd, capture_output=True, text=True, check=False)
+
+
+# --- Committed repository metadata invariants ---
+
+
+def test_committed_openvex_and_clearance_are_reconciled_and_unapproved() -> None:
+    vex = _load_repo_vex()
+    clearance = _load_repo_clearance()
+
+    assert vex["@context"] == "https://openvex.dev/ns/v0.2.0"
+    assert vex["version"] == 2
+    assert len(vex["statements"]) == 1
+    stmt = vex["statements"][0]
+    assert stmt["vulnerability"]["name"] == "CVE-2026-146838"
+    assert stmt["status"] == "affected"
+    assert "justification" not in stmt
+    assert stmt["products"][0]["subcomponents"][0]["@id"] == TEST_LIBC6_PURL
+
+    assert clearance["approval_state"] == "DRAFT"
+    assert clearance["public_release_clearance"]["granted"] is False
+    assert clearance["independent_review"]["required"] is True
+    assert clearance["independent_review"]["decision"] is None
+    assert clearance["artifact_binding"]["artifact_source_commit"] == TEST_COMMIT
+    assert clearance["artifact_binding"]["published_oci_digest"] is None
+    assert clearance["artifact_binding"]["vex_sha256"] == _sha256_bytes(VEX_PATH.read_bytes())
+    assert clearance["review_window"]["review_date"] == "2026-12-28"
+    assert clearance["review_window"]["expires"] == "2027-01-27"
+
+
+def test_committed_pending_clearance_fails_closed_in_public_release_mode(tmp_path: Path) -> None:
+    """Committed DRAFT clearance with null pending artifact hashes MUST fail closed."""
+    bundle = _make_bound_distroless_bundle(tmp_path)
+    bundle["clearance"] = CLEARANCE_PATH
+    bundle["vex"] = VEX_PATH
+    res = _run_vex2(bundle, mode="public-release")
+    assert res.returncode == 1
+    assert "CLEARANCE_METADATA=FAIL" in res.stdout
+
+
+# --- Positive paths (VEX-1, candidate mode, formally granted public-release mode) ---
+
+
+def test_bound_distroless_bundle_passes_vex1_and_candidate_mode_without_mutating_trivy(
+    tmp_path: Path,
+) -> None:
+    bundle = _make_bound_distroless_bundle(tmp_path)
+    trivy_before = bundle["trivy"].read_bytes()
+
+    res1 = _run_vex1(bundle)
+    assert res1.returncode == 0, res1.stderr
+    assert "VEX_VALIDATION=PASS" in res1.stdout
+    assert "CRITICAL=0" in res1.stdout
+    assert "HIGH_UNIQUE=1" in res1.stdout
+    assert "AFFECTED=1" in res1.stdout
+    assert "NOT_AFFECTED=0" in res1.stdout
+    assert "PUBLIC_RELEASE_CLEARANCE=NOT_EVALUATED" in res1.stdout
+    assert bundle["trivy"].read_bytes() == trivy_before
+
+    res2 = _run_vex2(bundle, mode="candidate", expected_commit=TEST_COMMIT)
+    assert res2.returncode == 0, res2.stderr
+    assert "CLEARANCE_METADATA=PASS" in res2.stdout
+    assert "APPROVAL_STATE=READY_FOR_INDEPENDENT_REVIEW" in res2.stdout
+    assert "PUBLIC_RELEASE_CLEARANCE=NOT_GRANTED" in res2.stdout
+    assert "CANDIDATE_REVIEW_PACKAGE=READY" in res2.stdout
+
+
+def test_public_release_mode_passes_only_when_formally_granted_with_reviewer_evidence(
+    tmp_path: Path,
+) -> None:
+    bundle = _make_bound_distroless_bundle(
+        tmp_path,
+        approval_state="PUBLIC_RELEASE_CLEARANCE_GRANTED",
+        granted=True,
+        reviewer_identity="security-reviewer@example.org",
+        decision="approved",
+        decision_date="2026-12-28",
+        granted_date="2026-12-28",
+        granted_by_role="release security approver",
     )
-
-
-# VEX-2 #1, #23, #29: Canonical candidate clearance passes (assessment != artifact commit allowed,
-# and output explicitly states PUBLIC_RELEASE_CLEARANCE=NOT_GRANTED).
-def test_vex2_canonical_candidate_clearance_passes(tmp_path: Path) -> None:
-    clearance, _, vex_f, clearance_f, trivy_f, sbom_f, prov_f, policy_f = _build_clearance_bundle(
-        tmp_path
-    )
-    assert (
-        clearance["artifact_binding"]["assessment_repository_commit"]
-        != clearance["artifact_binding"]["artifact_source_commit"]
-    )
-
-    proc = _run_clearance_validator(
-        vex_f, clearance_f, trivy_f, sbom_f, prov_f, policy_f, mode="candidate", today="2026-12-02"
-    )
-    assert proc.returncode == 0, proc.stderr
-    assert "VEX_VALIDATION=PASS" in proc.stdout
-    assert "CLEARANCE_METADATA=PASS" in proc.stdout
-    assert "APPROVAL_STATE=READY_FOR_INDEPENDENT_REVIEW" in proc.stdout
-    assert "CLEARANCE_EXPIRY=VALID" in proc.stdout
-    assert "INDEPENDENT_REVIEW=REQUIRED" in proc.stdout
-    assert "PUBLIC_RELEASE_CLEARANCE=NOT_GRANTED" in proc.stdout
-    assert "CANDIDATE_REVIEW_PACKAGE=READY" in proc.stdout
-
-
-# VEX-2 #2 & #30: public-release mode fails closed (exit 1) on READY_FOR_INDEPENDENT_REVIEW.
-def test_vex2_public_release_mode_blocks_ready_state(tmp_path: Path) -> None:
-    _, _, vex_f, clearance_f, trivy_f, sbom_f, prov_f, policy_f = _build_clearance_bundle(tmp_path)
-    proc = _run_clearance_validator(
-        vex_f,
-        clearance_f,
-        trivy_f,
-        sbom_f,
-        prov_f,
-        policy_f,
+    res = _run_vex2(
+        bundle,
         mode="public-release",
-        today="2026-12-02",
+        expected_commit=TEST_COMMIT,
+        expected_tag=TEST_TAG,
+        expected_rc_run_id=TEST_RC_RUN_ID,
     )
-    assert proc.returncode == 1
-    assert "VEX_VALIDATION=PASS" in proc.stdout
-    assert "CLEARANCE_METADATA=PASS" in proc.stdout
-    assert "PUBLIC_RELEASE_CLEARANCE=NOT_GRANTED" in proc.stdout
-    assert "PUBLIC_RELEASE_GATE=BLOCKED" in proc.stdout
-    assert "PUBLIC_RELEASE_CLEARANCE_NOT_GRANTED" in proc.stderr
+    assert res.returncode == 0, res.stderr
+    assert "PUBLIC_RELEASE_CLEARANCE=GRANTED" in res.stdout
+    assert "PUBLIC_RELEASE_GATE=PASS" in res.stdout
 
 
-# VEX-2 #3-#12: Approval state machine invariant checks.
+def test_public_release_blocked_on_rc_run_id_tag_and_approval_evidence_failures(
+    tmp_path: Path,
+) -> None:
+    granted_kwargs = dict(
+        approval_state="PUBLIC_RELEASE_CLEARANCE_GRANTED",
+        granted=True,
+        reviewer_identity="security-reviewer",
+        decision="approved",
+        decision_date="2026-12-28",
+        granted_date="2026-12-28",
+        granted_by_role="release security approver",
+    )
+
+    # 1. Missing --approval-evidence fails closed (JSON alone is insufficient)
+    b1 = _make_bound_distroless_bundle(tmp_path / "noev", **granted_kwargs)
+    res_noev = _run_vex2(b1, mode="public-release", include_evidence=False)
+    assert res_noev.returncode == 1
+    assert "Missing --approval-evidence" in res_noev.stderr
+
+    # 2. Incorrect rc_run_id fails closed
+    res_rc = _run_vex2(b1, mode="public-release", expected_rc_run_id="999999999")
+    assert res_rc.returncode == 1
+    assert "rc_workflow_run_id mismatch" in res_rc.stderr
+
+    # 3. Invalid / mismatched release tag fails closed
+    res_tag = _run_vex2(b1, mode="public-release", expected_tag="v2.0.0")
+    assert res_tag.returncode == 1
+    assert "release tag mismatch" in res_tag.stderr
+
+    # 4. Untrusted reviewer identity (mismatch with clearance) fails closed
+    b_untrusted = _make_bound_distroless_bundle(
+        tmp_path / "untrusted",
+        **granted_kwargs,
+        approval_evidence_overrides={"verified_reviewer": "someone-else"},
+    )
+    res_untrusted = _run_vex2(b_untrusted, mode="public-release")
+    assert res_untrusted.returncode == 1
+    assert "Untrusted reviewer identity" in res_untrusted.stderr
+
+    # 5. Self-approval (verified_reviewer == submitter) fails closed
+    b_self = _make_bound_distroless_bundle(
+        tmp_path / "self",
+        **granted_kwargs,
+        approval_evidence_overrides={
+            "submitter": "security-reviewer",
+            "verified_reviewer": "security-reviewer",
+        },
+    )
+    res_self = _run_vex2(b_self, mode="public-release")
+    assert res_self.returncode == 1
+    assert "Self-approval rejected" in res_self.stderr
+
+    # 6. Unsupported approval format fails closed
+    b_fmt = _make_bound_distroless_bundle(
+        tmp_path / "badfmt",
+        **granted_kwargs,
+        approval_evidence_overrides={"verification_method": "self_asserted_json"},
+    )
+    res_fmt = _run_vex2(b_fmt, mode="public-release")
+    assert res_fmt.returncode == 1
+    assert "Unsupported approval verification_method" in res_fmt.stderr
+
+    # 7. Rejected review fails closed
+    b_rej = _make_bound_distroless_bundle(
+        tmp_path / "rejected",
+        approval_state="REJECTED",
+        granted=False,
+        reviewer_identity="security-reviewer",
+        decision="rejected",
+        decision_date="2026-12-28",
+    )
+    res_rej = _run_vex2(b_rej, mode="public-release")
+    assert res_rej.returncode == 1
+    assert "PUBLIC_RELEASE_GATE=BLOCKED" in res_rej.stdout
+
+
+# --- Negative fail-closed tests ---
+
+
+def test_public_release_blocked_when_clearance_not_granted(tmp_path: Path) -> None:
+    bundle = _make_bound_distroless_bundle(
+        tmp_path, approval_state="READY_FOR_INDEPENDENT_REVIEW", granted=False
+    )
+    res = _run_vex2(bundle, mode="public-release")
+    assert res.returncode == 1
+    assert "PUBLIC_RELEASE_GATE=BLOCKED" in res.stdout
+    assert "PUBLIC_RELEASE_CLEARANCE_NOT_GRANTED" in res.stderr
+
+
 @pytest.mark.parametrize(
-    ("case_name", "mutate", "expected_err"),
+    ("missing_field", "kwargs"),
     [
         (
-            "unknown_state",
-            lambda c: c.__setitem__("approval_state", "PRE_APPROVED"),
-            "Unsupported clearance approval_state",
+            "reviewer_identity",
+            {
+                "approval_state": "PUBLIC_RELEASE_CLEARANCE_GRANTED",
+                "granted": True,
+                "reviewer_identity": None,
+                "decision": "approved",
+                "decision_date": "2026-12-28",
+                "granted_date": "2026-12-28",
+                "granted_by_role": "release security approver",
+            },
         ),
         (
-            "draft_granted_true",
-            lambda c: (
-                c.__setitem__("approval_state", "DRAFT"),
-                c["public_release_clearance"].__setitem__("granted", True),
-            ),
-            "DRAFT state cannot have public_release_clearance.granted=true",
+            "decision",
+            {
+                "approval_state": "PUBLIC_RELEASE_CLEARANCE_GRANTED",
+                "granted": True,
+                "reviewer_identity": "security-reviewer@example.org",
+                "decision": None,
+                "decision_date": "2026-12-28",
+                "granted_date": "2026-12-28",
+                "granted_by_role": "release security approver",
+            },
         ),
         (
-            "ready_decision_non_null",
-            lambda c: c["independent_review"].__setitem__("decision", "approved"),
-            "READY_FOR_INDEPENDENT_REVIEW requires independent_review.decision=null",
-        ),
-        (
-            "ready_granted_true",
-            lambda c: c["public_release_clearance"].__setitem__("granted", True),
-            "READY_FOR_INDEPENDENT_REVIEW cannot have public_release_clearance.granted=true",
-        ),
-        (
-            "approved_missing_decision_date",
-            lambda c: (
-                c.__setitem__("approval_state", "INDEPENDENT_REVIEW_APPROVED"),
-                c["independent_review"].__setitem__("decision", "approved"),
-            ),
-            "decision_date",
-        ),
-        (
-            "approved_public_granted_true",
-            lambda c: (
-                c.__setitem__("approval_state", "INDEPENDENT_REVIEW_APPROVED"),
-                c["independent_review"].__setitem__("decision", "approved"),
-                c["independent_review"].__setitem__("decision_date", "2026-12-02"),
-                c["public_release_clearance"].__setitem__("granted", True),
-            ),
-            "INDEPENDENT_REVIEW_APPROVED cannot have public_release_clearance.granted=true",
-        ),
-        (
-            "public_granted_without_independent_approval",
-            lambda c: (
-                c.__setitem__("approval_state", "PUBLIC_RELEASE_CLEARANCE_GRANTED"),
-                c["public_release_clearance"].__setitem__("granted", True),
-                c["public_release_clearance"].__setitem__("granted_date", "2026-12-02"),
-                c["public_release_clearance"].__setitem__("granted_by_role", "security lead"),
-            ),
-            "PUBLIC_RELEASE_CLEARANCE_GRANTED requires independent_review.decision='approved'",
-        ),
-        (
-            "public_granted_without_granted_date",
-            lambda c: (
-                c.__setitem__("approval_state", "PUBLIC_RELEASE_CLEARANCE_GRANTED"),
-                c["independent_review"].__setitem__("decision", "approved"),
-                c["independent_review"].__setitem__("decision_date", "2026-12-02"),
-                c["public_release_clearance"].__setitem__("granted", True),
-                c["public_release_clearance"].__setitem__("granted_by_role", "security lead"),
-            ),
-            "granted_date",
-        ),
-        (
-            "public_granted_without_granted_by_role",
-            lambda c: (
-                c.__setitem__("approval_state", "PUBLIC_RELEASE_CLEARANCE_GRANTED"),
-                c["independent_review"].__setitem__("decision", "approved"),
-                c["independent_review"].__setitem__("decision_date", "2026-12-02"),
-                c["public_release_clearance"].__setitem__("granted", True),
-                c["public_release_clearance"].__setitem__("granted_date", "2026-12-02"),
-            ),
             "granted_by_role",
+            {
+                "approval_state": "PUBLIC_RELEASE_CLEARANCE_GRANTED",
+                "granted": True,
+                "reviewer_identity": "security-reviewer@example.org",
+                "decision": "approved",
+                "decision_date": "2026-12-28",
+                "granted_date": "2026-12-28",
+                "granted_by_role": None,
+            },
+        ),
+    ],
+)
+def test_public_release_blocked_when_reviewer_evidence_missing(
+    tmp_path: Path, missing_field: str, kwargs: dict[str, Any]
+) -> None:
+    bundle = _make_bound_distroless_bundle(tmp_path, **kwargs)
+    res = _run_vex2(bundle, mode="public-release")
+    assert res.returncode == 1, f"Expected failure when {missing_field} is missing"
+    assert "CLEARANCE_METADATA=FAIL" in res.stdout
+
+
+def test_public_release_blocked_when_source_commit_mismatches(tmp_path: Path) -> None:
+    bundle = _make_bound_distroless_bundle(
+        tmp_path,
+        approval_state="PUBLIC_RELEASE_CLEARANCE_GRANTED",
+        granted=True,
+        reviewer_identity="security-reviewer@example.org",
+        decision="approved",
+        decision_date="2026-12-28",
+        granted_date="2026-12-28",
+        granted_by_role="release security approver",
+    )
+    wrong_commit = "a" * 40
+    res = _run_vex2(bundle, mode="public-release", expected_commit=wrong_commit)
+    assert res.returncode == 1
+    assert "artifact_source_commit mismatch" in res.stderr
+
+
+def test_public_release_blocked_when_image_identity_mismatches(tmp_path: Path) -> None:
+    bundle = _make_bound_distroless_bundle(
+        tmp_path,
+        approval_state="PUBLIC_RELEASE_CLEARANCE_GRANTED",
+        granted=True,
+        reviewer_identity="security-reviewer@example.org",
+        decision="approved",
+        decision_date="2026-12-28",
+        granted_date="2026-12-28",
+        granted_by_role="release security approver",
+    )
+    clearance = json.loads(bundle["clearance"].read_text(encoding="utf-8"))
+    clearance["artifact_binding"]["image_id"] = "sha256:" + ("9" * 64)
+    bundle["clearance"].write_text(json.dumps(clearance, indent=2) + "\n", encoding="utf-8")
+    res = _run_vex2(bundle, mode="public-release")
+    assert res.returncode == 1
+    assert "ImageID mismatch" in res.stderr
+
+
+@pytest.mark.parametrize(
+    "hash_field",
+    ["sbom_sha256", "trivy_sha256", "provenance_sha256", "vex_sha256"],
+)
+def test_public_release_blocked_on_artifact_checksum_mismatch(
+    tmp_path: Path, hash_field: str
+) -> None:
+    bundle = _make_bound_distroless_bundle(
+        tmp_path,
+        approval_state="PUBLIC_RELEASE_CLEARANCE_GRANTED",
+        granted=True,
+        reviewer_identity="security-reviewer@example.org",
+        decision="approved",
+        decision_date="2026-12-28",
+        granted_date="2026-12-28",
+        granted_by_role="release security approver",
+    )
+    clearance = json.loads(bundle["clearance"].read_text(encoding="utf-8"))
+    clearance["artifact_binding"][hash_field] = "0" * 64
+    bundle["clearance"].write_text(json.dumps(clearance, indent=2) + "\n", encoding="utf-8")
+    res = _run_vex2(bundle, mode="public-release")
+    assert res.returncode == 1
+    assert f"{hash_field} mismatch" in res.stderr
+
+
+def test_public_release_blocked_when_cve_review_expired(tmp_path: Path) -> None:
+    bundle = _make_bound_distroless_bundle(
+        tmp_path,
+        approval_state="PUBLIC_RELEASE_CLEARANCE_GRANTED",
+        granted=True,
+        reviewer_identity="security-reviewer@example.org",
+        decision="approved",
+        decision_date="2026-12-28",
+        granted_date="2026-12-28",
+        granted_by_role="release security approver",
+    )
+    res = _run_vex2(bundle, mode="public-release", today="2027-01-28")
+    assert res.returncode == 1
+    assert "EXPIRED_CLEARANCE" in res.stderr
+
+
+def test_public_release_blocked_when_supported_fix_available(tmp_path: Path) -> None:
+    bundle = _make_bound_distroless_bundle(
+        tmp_path,
+        approval_state="PUBLIC_RELEASE_CLEARANCE_GRANTED",
+        granted=True,
+        reviewer_identity="security-reviewer@example.org",
+        decision="approved",
+        decision_date="2026-12-28",
+        granted_date="2026-12-28",
+        granted_by_role="release security approver",
+        trivy_vulns=[
+            {
+                "VulnerabilityID": "CVE-2026-146838",
+                "PkgName": "libc6",
+                "InstalledVersion": "2.41-12+deb13u6",
+                "FixedVersion": "2.41-12+deb13u7",
+                "Status": "fixed",
+                "Severity": "HIGH",
+            }
+        ],
+    )
+    res = _run_vex2(bundle, mode="public-release")
+    assert res.returncode == 1
+    assert "Fixed-version guard failed" in res.stderr
+
+
+def test_public_release_blocked_when_openvex_incomplete_or_missing_mitigation(
+    tmp_path: Path,
+) -> None:
+    # 1. Trivy has an extra HIGH CVE missing from OpenVEX
+    bundle_missing = _make_bound_distroless_bundle(
+        tmp_path / "missing",
+        approval_state="PUBLIC_RELEASE_CLEARANCE_GRANTED",
+        granted=True,
+        reviewer_identity="security-reviewer@example.org",
+        decision="approved",
+        decision_date="2026-12-28",
+        granted_date="2026-12-28",
+        granted_by_role="release security approver",
+        trivy_vulns=[
+            {
+                "VulnerabilityID": "CVE-2026-146838",
+                "PkgName": "libc6",
+                "InstalledVersion": "2.41-12+deb13u6",
+                "FixedVersion": "",
+                "Status": "affected",
+                "Severity": "HIGH",
+            },
+            {
+                "VulnerabilityID": "CVE-2026-999999",
+                "PkgName": "libssl3t64",
+                "InstalledVersion": "3.5.10-1~deb13u1",
+                "FixedVersion": "",
+                "Status": "affected",
+                "Severity": "HIGH",
+            },
+        ],
+    )
+    res_missing = _run_vex2(bundle_missing, mode="public-release")
+    assert res_missing.returncode == 1
+    assert "missing from OpenVEX" in res_missing.stderr
+
+    # 2. Affected CVE missing from clearance affected_findings_mitigation
+    (tmp_path / "nomit").mkdir()
+    bundle_nomit = _make_bound_distroless_bundle(
+        tmp_path / "nomit",
+        approval_state="PUBLIC_RELEASE_CLEARANCE_GRANTED",
+        granted=True,
+        reviewer_identity="security-reviewer@example.org",
+        decision="approved",
+        decision_date="2026-12-28",
+        granted_date="2026-12-28",
+        granted_by_role="release security approver",
+    )
+    clearance = json.loads(bundle_nomit["clearance"].read_text(encoding="utf-8"))
+    clearance["affected_findings_mitigation"] = []
+    bundle_nomit["clearance"].write_text(json.dumps(clearance, indent=2) + "\n", encoding="utf-8")
+    res_nomit = _run_vex2(bundle_nomit, mode="public-release")
+    assert res_nomit.returncode == 1
+    assert "affected_findings_mitigation" in res_nomit.stderr
+
+    # 3. OpenVEX status under_investigation fails closed
+    (tmp_path / "underinv").mkdir()
+    vex_bad = copy.deepcopy(_load_repo_vex())
+    vex_bad["statements"][0]["status"] = "under_investigation"
+    bundle_inv = _make_bound_distroless_bundle(
+        tmp_path / "underinv",
+        vex_overrides={"statements": vex_bad["statements"]},
+    )
+    res_inv = _run_vex2(bundle_inv, mode="candidate")
+    assert res_inv.returncode == 1
+    assert "unsupported status" in res_inv.stderr
+
+
+# --- Mocked GitHub API tests: RC origin, RC manifest, PR & signed-commit approval ---
+
+
+def _mock_rc_run_api(**overrides: Any) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "id": int(TEST_RC_RUN_ID),
+        "path": ".github/workflows/prepare-release-candidate.yml",
+        "event": "workflow_dispatch",
+        "status": "completed",
+        "conclusion": "success",
+        "head_sha": TEST_COMMIT,
+        "head_branch": TEST_TAG,
+        "repository": {"full_name": TEST_REPO, "fork": False},
+        "head_repository": {"full_name": TEST_REPO, "fork": False},
+    }
+    data.update(overrides)
+    return data
+
+
+@pytest.mark.parametrize(
+    ("label", "overrides", "err_fragment"),
+    [
+        (
+            "wrong_repo",
+            {"repository": {"full_name": "evil/sas-ram-mcp", "fork": False}},
+            "repository mismatch",
         ),
         (
-            "rejected_granted_true",
-            lambda c: (
-                c.__setitem__("approval_state", "REJECTED"),
-                c["public_release_clearance"].__setitem__("granted", True),
-            ),
-            "REJECTED state cannot have public_release_clearance.granted=true",
+            "forked_repo",
+            {"repository": {"full_name": TEST_REPO, "fork": True}},
+            "forked repository",
         ),
+        ("wrong_workflow", {"path": ".github/workflows/ci.yml"}, "unapproved workflow"),
+        ("failed_run", {"conclusion": "failure"}, "did not succeed"),
+        ("incomplete_run", {"status": "in_progress"}, "not completed"),
+        ("wrong_event", {"event": "pull_request"}, "workflow_dispatch"),
+        ("wrong_tag", {"head_branch": "v9.9.9"}, "head_branch mismatch"),
+        ("wrong_commit", {"head_sha": "f" * 40}, "head_sha mismatch"),
+        ("wrong_run_id", {"id": 999999999}, "RC run ID mismatch"),
     ],
 )
-def test_vex2_approval_state_machine_invariants(
-    tmp_path: Path, case_name: str, mutate: Any, expected_err: str
+def test_verify_rc_run_origin_rejects_untrusted_github_api_runs(
+    label: str, overrides: dict[str, Any], err_fragment: str
 ) -> None:
-    clearance, _, vex_f, clearance_f, trivy_f, sbom_f, prov_f, policy_f = _build_clearance_bundle(
-        tmp_path
-    )
-    mutate(clearance)
-    clearance_f.write_text(json.dumps(clearance, indent=2) + "\n", encoding="utf-8")
-    proc = _run_clearance_validator(
-        vex_f, clearance_f, trivy_f, sbom_f, prov_f, policy_f, mode="candidate", today="2026-12-02"
-    )
-    assert proc.returncode == 1, case_name
-    assert expected_err in proc.stderr
+    run_api = _mock_rc_run_api(**overrides)
+    with pytest.raises(_validator_mod.VexValidationError, match=err_fragment):
+        _validator_mod.verify_rc_run_origin(
+            run_api,
+            expected_repo=TEST_REPO,
+            expected_commit=TEST_COMMIT,
+            expected_tag=TEST_TAG,
+            expected_rc_run_id=TEST_RC_RUN_ID,
+        )
 
 
-def test_vex2_public_release_mode_passes_when_formally_granted(tmp_path: Path) -> None:
-    clearance, _, vex_f, clearance_f, trivy_f, sbom_f, prov_f, policy_f = _build_clearance_bundle(
-        tmp_path
-    )
-    clearance["approval_state"] = "PUBLIC_RELEASE_CLEARANCE_GRANTED"
-    clearance["independent_review"]["decision"] = "approved"
-    clearance["independent_review"]["decision_date"] = "2026-12-02"
-    clearance["public_release_clearance"]["granted"] = True
-    clearance["public_release_clearance"]["granted_date"] = "2026-12-02"
-    clearance["public_release_clearance"]["granted_by_role"] = "security lead"
-    clearance_f.write_text(json.dumps(clearance, indent=2) + "\n", encoding="utf-8")
-
-    proc = _run_clearance_validator(
-        vex_f,
-        clearance_f,
-        trivy_f,
-        sbom_f,
-        prov_f,
-        policy_f,
-        mode="public-release",
-        today="2026-12-02",
-    )
-    assert proc.returncode == 0, proc.stderr
-    assert "PUBLIC_RELEASE_CLEARANCE=GRANTED" in proc.stdout
-    assert "PUBLIC_RELEASE_GATE=PASS" in proc.stdout
-
-
-# VEX-2 #13, #14, #15: Expiry and review window bounds.
-def test_vex2_expired_clearance_fails(tmp_path: Path) -> None:
-    _, _, vex_f, clearance_f, trivy_f, sbom_f, prov_f, policy_f = _build_clearance_bundle(tmp_path)
-    proc = _run_clearance_validator(
-        vex_f, clearance_f, trivy_f, sbom_f, prov_f, policy_f, mode="candidate", today="2026-12-27"
-    )
-    assert proc.returncode == 1
-    assert "EXPIRED_CLEARANCE" in proc.stderr
-
-
-def test_vex2_exact_expiry_date_passes_with_final_day_warning(tmp_path: Path) -> None:
-    _, _, vex_f, clearance_f, trivy_f, sbom_f, prov_f, policy_f = _build_clearance_bundle(tmp_path)
-    proc = _run_clearance_validator(
-        vex_f, clearance_f, trivy_f, sbom_f, prov_f, policy_f, mode="candidate", today="2026-12-26"
-    )
-    assert proc.returncode == 0, proc.stderr
-    assert "CLEARANCE_EXPIRY=VALID_FINAL_DAY_WARNING" in proc.stdout
-
-
-def test_vex2_review_window_exceeding_30_days_fails(tmp_path: Path) -> None:
-    clearance, _, vex_f, clearance_f, trivy_f, sbom_f, prov_f, policy_f = _build_clearance_bundle(
-        tmp_path
-    )
-    clearance["review_window"]["expires"] = "2027-01-15"
-    clearance_f.write_text(json.dumps(clearance, indent=2) + "\n", encoding="utf-8")
-    proc = _run_clearance_validator(
-        vex_f, clearance_f, trivy_f, sbom_f, prov_f, policy_f, mode="candidate", today="2026-12-02"
-    )
-    assert proc.returncode == 1
-    assert "exceeds max_window_days" in proc.stderr
-
-
-# VEX-2 #16-#22: Clearance hash, image artifact, ImageID, and source-commit mismatch checks.
-@pytest.mark.parametrize(
-    ("field", "bad_value", "expected_err"),
-    [
-        ("vex_sha256", "0" * 64, "vex_sha256 mismatch"),
-        ("sbom_sha256", "1" * 64, "sbom_sha256 mismatch"),
-        ("trivy_sha256", "2" * 64, "trivy_sha256 mismatch"),
-        ("provenance_sha256", "3" * 64, "provenance_sha256 mismatch"),
-        ("image_artifact_sha256", "4" * 64, "mismatch"),
-        ("image_id", "sha256:" + "5" * 64, "ImageID mismatch"),
-        ("artifact_source_commit", "a" * 40, "source_commit_sha mismatch"),
-    ],
-)
-def test_vex2_clearance_binding_mismatches_fail(
-    tmp_path: Path, field: str, bad_value: str, expected_err: str
+def test_public_release_blocked_on_missing_or_modified_rc_manifest_and_image_tar(
+    tmp_path: Path,
 ) -> None:
-    clearance, _, vex_f, clearance_f, trivy_f, sbom_f, prov_f, policy_f = _build_clearance_bundle(
-        tmp_path
+    granted_kwargs = dict(
+        approval_state="PUBLIC_RELEASE_CLEARANCE_GRANTED",
+        granted=True,
+        reviewer_identity="security-reviewer",
+        decision="approved",
+        decision_date="2026-12-28",
+        granted_date="2026-12-28",
+        granted_by_role="release security approver",
     )
-    clearance["artifact_binding"][field] = bad_value
-    clearance_f.write_text(json.dumps(clearance, indent=2) + "\n", encoding="utf-8")
-    proc = _run_clearance_validator(
-        vex_f, clearance_f, trivy_f, sbom_f, prov_f, policy_f, mode="candidate", today="2026-12-02"
-    )
-    assert proc.returncode == 1
-    assert expected_err in proc.stderr
+
+    # 1. Missing --rc-manifest fails closed
+    b1 = _make_bound_distroless_bundle(tmp_path / "nomanifest", **granted_kwargs)
+    res_no_man = _run_vex2(b1, mode="public-release", include_rc_manifest=False)
+    assert res_no_man.returncode == 1
+    assert "Missing --rc-manifest" in res_no_man.stderr
+
+    # 2. Missing --rc-origin fails closed
+    res_no_orig = _run_vex2(b1, mode="public-release", include_rc_origin=False)
+    assert res_no_orig.returncode == 1
+    assert "Missing --rc-origin" in res_no_orig.stderr
+
+    # 3. Modified rc-manifest.json fails closed against clearance binding
+    b2 = _make_bound_distroless_bundle(tmp_path / "modmanifest", **granted_kwargs)
+    man = json.loads(b2["rc_manifest"].read_text(encoding="utf-8"))
+    man["cve_policy_decision"] = "TAMPERED"
+    b2["rc_manifest"].write_text(json.dumps(man, indent=2) + "\n", encoding="utf-8")
+    res_mod_man = _run_vex2(b2, mode="public-release")
+    assert res_mod_man.returncode == 1
+    assert "RC manifest SHA-256 mismatch" in res_mod_man.stderr
+
+    # 4. Modified image.tar fails closed
+    b3 = _make_bound_distroless_bundle(tmp_path / "modtar", **granted_kwargs)
+    b3["image_tar"].write_bytes(b"tampered-tar-contents")
+    res_mod_tar = _run_vex2(b3, mode="public-release")
+    assert res_mod_tar.returncode == 1
+    assert "Actual image.tar SHA-256" in res_mod_tar.stderr
 
 
-# VEX-2 #24, #25, #26: Policy reconciliation guards.
-def test_vex2_policy_cve_set_mismatch_fails(tmp_path: Path) -> None:
-    _, policy, vex_f, clearance_f, trivy_f, sbom_f, prov_f, policy_f = _build_clearance_bundle(
-        tmp_path
-    )
-    policy["reviewed_highs"] = [
-        item for item in policy["reviewed_highs"] if item["id"] != "CVE-2026-9538"
+def test_evaluate_github_approval_evidence_handles_merge_squash_rebase_and_rejects_bypasses() -> (
+    None
+):
+    pr_head = "c" * 40
+    merge_sha = "b" * 40
+    approval_files = [
+        {"filename": f"approvals/{TEST_TAG}/clearance.json"},
+        {"filename": f"approvals/{TEST_TAG}/openvex.json"},
     ]
-    policy_f.write_text(json.dumps(policy, indent=2) + "\n", encoding="utf-8")
-    proc = _run_clearance_validator(
-        vex_f, clearance_f, trivy_f, sbom_f, prov_f, policy_f, mode="candidate", today="2026-12-02"
-    )
-    assert proc.returncode == 1
-    assert "Policy/OpenVEX CVE set mismatch" in proc.stderr
 
+    def _run_eval(
+        *,
+        approval_commit: str = merge_sha,
+        prs: list[dict[str, Any]] | None = None,
+        reviews: list[dict[str, Any]] | None = None,
+        files: list[dict[str, Any]] | None = None,
+        commit_data: dict[str, Any] | None = None,
+        source_author: str = "idsiaducki",
+        dispatcher: str = "idsiaducki",
+    ) -> dict[str, Any]:
+        pr_list = (
+            prs
+            if prs is not None
+            else [
+                {
+                    "number": 7,
+                    "base": {"ref": "release-approvals"},
+                    "merged_at": "2026-12-28T01:00:00Z",
+                    "head": {"sha": pr_head},
+                    "merge_commit_sha": merge_sha,
+                    "user": {"login": "idsiaducki"},
+                }
+            ]
+        )
+        rev_list = (
+            reviews
+            if reviews is not None
+            else [
+                {
+                    "user": {"login": "sec-reviewer"},
+                    "state": "APPROVED",
+                    "commit_id": pr_head,
+                }
+            ]
+        )
+        c_data = (
+            commit_data
+            if commit_data is not None
+            else {
+                "sha": approval_commit,
+                "author": {"login": "idsiaducki"},
+                "commit": {},
+                "files": [],
+            }
+        )
+        return _validator_mod.evaluate_github_approval_evidence(
+            release_tag=TEST_TAG,
+            approval_branch="release-approvals",
+            approval_commit_sha=approval_commit,
+            approval_branch_head=approval_commit,
+            source_commit_author=source_author,
+            release_dispatcher=dispatcher,
+            approval_commit_data=c_data,
+            prs_data=pr_list,
+            pr_reviews_by_number={7: rev_list},
+            pr_files_by_number={7: files if files is not None else approval_files},
+        )
 
-def test_vex2_policy_missing_cve_2026_54369_fails(tmp_path: Path) -> None:
-    _, policy, vex_f, clearance_f, trivy_f, sbom_f, prov_f, policy_f = _build_clearance_bundle(
-        tmp_path
-    )
-    policy["reviewed_highs"] = [
-        item for item in policy["reviewed_highs"] if item["id"] != "CVE-2026-54369"
-    ]
-    policy_f.write_text(json.dumps(policy, indent=2) + "\n", encoding="utf-8")
-    proc = _run_clearance_validator(
-        vex_f, clearance_f, trivy_f, sbom_f, prov_f, policy_f, mode="candidate", today="2026-12-02"
-    )
-    assert proc.returncode == 1
-    assert "CVE-2026-54369" in proc.stderr
+    # Positive: merge/squash commit AND rebase/ff commit pass
+    ev_merge = _run_eval(approval_commit=merge_sha)
+    assert ev_merge["verification_method"] == "github_pr_review"
+    assert ev_merge["verified_reviewer"] == "sec-reviewer"
+    ev_rebase = _run_eval(approval_commit=pr_head)
+    assert ev_rebase["verified_reviewer"] == "sec-reviewer"
 
+    # Negative: unmerged PR rejected
+    with pytest.raises(_validator_mod.VexValidationError):
+        _run_eval(
+            prs=[
+                {
+                    "number": 7,
+                    "base": {"ref": "release-approvals"},
+                    "merged_at": None,
+                    "head": {"sha": pr_head},
+                    "merge_commit_sha": merge_sha,
+                    "user": {"login": "idsiaducki"},
+                }
+            ]
+        )
 
-def test_vex2_policy_expiry_earlier_than_clearance_fails(tmp_path: Path) -> None:
-    _, policy, vex_f, clearance_f, trivy_f, sbom_f, prov_f, policy_f = _build_clearance_bundle(
-        tmp_path
-    )
-    policy["reviewed_highs"][0]["expires"] = "2026-12-10"
-    policy_f.write_text(json.dumps(policy, indent=2) + "\n", encoding="utf-8")
-    proc = _run_clearance_validator(
-        vex_f, clearance_f, trivy_f, sbom_f, prov_f, policy_f, mode="candidate", today="2026-12-02"
-    )
-    assert proc.returncode == 1
-    assert "earlier than clearance expiry" in proc.stderr
+    # Negative: PR targeting another branch rejected
+    with pytest.raises(_validator_mod.VexValidationError):
+        _run_eval(
+            prs=[
+                {
+                    "number": 7,
+                    "base": {"ref": "main"},
+                    "merged_at": "2026-12-28T01:00:00Z",
+                    "head": {"sha": pr_head},
+                    "merge_commit_sha": merge_sha,
+                    "user": {"login": "idsiaducki"},
+                }
+            ]
+        )
 
+    # Negative: PR missing openvex.json rejected
+    with pytest.raises(_validator_mod.VexValidationError):
+        _run_eval(files=[{"filename": f"approvals/{TEST_TAG}/clearance.json"}])
 
-# VEX-2 #27 & #28: Affected finding mitigation record guards.
-def test_vex2_missing_affected_mitigation_record_fails(tmp_path: Path) -> None:
-    clearance, _, vex_f, clearance_f, trivy_f, sbom_f, prov_f, policy_f = _build_clearance_bundle(
-        tmp_path
-    )
-    clearance["affected_findings_mitigation"] = []
-    clearance_f.write_text(json.dumps(clearance, indent=2) + "\n", encoding="utf-8")
-    proc = _run_clearance_validator(
-        vex_f, clearance_f, trivy_f, sbom_f, prov_f, policy_f, mode="candidate", today="2026-12-02"
-    )
-    assert proc.returncode == 1
-    assert "affected_findings_mitigation" in proc.stderr
+    # Negative: approval for another release tag rejected
+    with pytest.raises(_validator_mod.VexValidationError):
+        _run_eval(
+            files=[
+                {"filename": "approvals/v0.9.0/clearance.json"},
+                {"filename": "approvals/v0.9.0/openvex.json"},
+            ]
+        )
 
+    # Negative: stale APPROVED review (commit_id != pr_head) rejected (post-approval commit mod)
+    with pytest.raises(_validator_mod.VexValidationError):
+        _run_eval(
+            reviews=[
+                {"user": {"login": "sec-reviewer"}, "state": "APPROVED", "commit_id": "d" * 40}
+            ]
+        )
 
-def test_vex2_cve_2026_54369_risk_acceptance_false_fails(tmp_path: Path) -> None:
-    clearance, _, vex_f, clearance_f, trivy_f, sbom_f, prov_f, policy_f = _build_clearance_bundle(
-        tmp_path
-    )
-    clearance["affected_findings_mitigation"][0]["risk_acceptance_required"] = False
-    clearance_f.write_text(json.dumps(clearance, indent=2) + "\n", encoding="utf-8")
-    proc = _run_clearance_validator(
-        vex_f, clearance_f, trivy_f, sbom_f, prov_f, policy_f, mode="candidate", today="2026-12-02"
-    )
-    assert proc.returncode == 1
-    assert "risk_acceptance_required" in proc.stderr
+    # Negative: review superseded by CHANGES_REQUESTED rejected
+    with pytest.raises(_validator_mod.VexValidationError):
+        _run_eval(
+            reviews=[
+                {"user": {"login": "sec-reviewer"}, "state": "APPROVED", "commit_id": pr_head},
+                {
+                    "user": {"login": "sec-reviewer"},
+                    "state": "CHANGES_REQUESTED",
+                    "commit_id": pr_head,
+                },
+            ]
+        )
 
+    # Negative: DISMISSED review rejected
+    with pytest.raises(_validator_mod.VexValidationError):
+        _run_eval(
+            reviews=[
+                {"user": {"login": "sec-reviewer"}, "state": "APPROVED", "commit_id": pr_head},
+                {"user": {"login": "sec-reviewer"}, "state": "DISMISSED", "commit_id": pr_head},
+            ]
+        )
 
-# VEX-2 #31: Core VEX-1 invocation (without --clearance) stays compatible (NOT_EVALUATED).
-def test_vex1_legacy_core_invocation_still_passes(tmp_path: Path) -> None:
-    _, _, vex_f, _, trivy_f, sbom_f, prov_f, _ = _build_clearance_bundle(tmp_path)
-    proc = _run_validator(vex_f, trivy_f, sbom_f, prov_f)
-    assert proc.returncode == 0, proc.stderr
-    assert "VEX_VALIDATION=PASS" in proc.stdout
-    assert "PUBLIC_RELEASE_CLEARANCE=NOT_EVALUATED" in proc.stdout
+    # Negative: self-approval by source author rejected
+    with pytest.raises(_validator_mod.VexValidationError):
+        _run_eval(source_author="sec-reviewer")
 
+    # Negative: self-approval by release dispatcher rejected
+    with pytest.raises(_validator_mod.VexValidationError):
+        _run_eval(dispatcher="sec-reviewer")
 
-def test_vex2_policy_extra_cves_not_in_openvex_fails_closed(tmp_path: Path) -> None:
-    """Production validator must fail closed when Policy has CVEs absent from OpenVEX."""
-    _, _, vex_f, clearance_f, trivy_f, sbom_f, prov_f, _ = _build_clearance_bundle(tmp_path)
-    proc = _run_clearance_validator(
-        vex_f,
-        clearance_f,
-        trivy_f,
-        sbom_f,
-        prov_f,
-        POLICY_PATH,
-        mode="candidate",
-        today="2026-12-17",
-    )
-    assert proc.returncode == 1
-    assert "Policy/OpenVEX CVE set mismatch" in proc.stderr
-    assert "CVE-2026-119586" in proc.stderr
-    assert "CVE-2026-91094" in proc.stderr
+    # Negative: mismatched approval commit not linked to PR rejected
+    with pytest.raises(_validator_mod.VexValidationError):
+        _run_eval(approval_commit="e" * 40)
+
+    # Signed-commit fallback: valid independent signed commit passes
+    signed_commit = {
+        "sha": merge_sha,
+        "author": {"login": "sec-reviewer"},
+        "committer": {"login": "sec-reviewer"},
+        "commit": {
+            "verification": {"verified": True},
+            "author": {"email": "sec@example.org"},
+            "committer": {"email": "sec@example.org"},
+        },
+        "files": approval_files,
+    }
+    ev_signed = _run_eval(prs=[], commit_data=signed_commit)
+    assert ev_signed["verification_method"] == "github_verified_signed_commit"
+    assert ev_signed["verified_reviewer"] == "sec-reviewer"
+
+    # Negative: invalid signature rejected
+    bad_sig = copy.deepcopy(signed_commit)
+    bad_sig["commit"]["verification"]["verified"] = False
+    with pytest.raises(_validator_mod.VexValidationError):
+        _run_eval(prs=[], commit_data=bad_sig)
+
+    # Negative: mismatched Git author/committer attribution rejected
+    bad_attr = copy.deepcopy(signed_commit)
+    bad_attr["committer"]["login"] = "other-user"
+    with pytest.raises(_validator_mod.VexValidationError):
+        _run_eval(prs=[], commit_data=bad_attr)
+
+    # Negative: self-signed approval by source author or dispatcher rejected
+    with pytest.raises(_validator_mod.VexValidationError):
+        _run_eval(prs=[], commit_data=signed_commit, source_author="sec-reviewer")
+    with pytest.raises(_validator_mod.VexValidationError):
+        _run_eval(prs=[], commit_data=signed_commit, dispatcher="sec-reviewer")

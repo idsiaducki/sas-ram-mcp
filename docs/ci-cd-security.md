@@ -29,28 +29,33 @@ Triggers on `pull_request` (`main`), `push` (`main`), and manual `workflow_dispa
 
 ---
 
-## 3. Manual GHCR Release Workflow (`.github/workflows/release-ghcr.yml`)
+## 3. Three-Stage Build-Once, Review, Promote GHCR Release Architecture
 
-Triggered **exclusively** via manual `workflow_dispatch` (never on ordinary pushes, never on pull requests, never auto-deploys to Kubernetes).
+Public GHCR releases use a three-stage architecture that eliminates build-vs-approval circular dependencies and guarantees **no rebuild occurs after independent review**:
 
-### Release Approval Gates
+### Stage 1 — Prepare Release Candidate (`.github/workflows/prepare-release-candidate.yml`)
 
-1. **Protected semantic version tag**: The workflow must be dispatched on a protected tag ref matching `^v\d+\.\d+\.\d+$` (`github.ref_type == 'tag'` and `github.ref_name == inputs.release_tag`).
-2. **Explicit operator authorization**: Requires `inputs.authorize_release == "PUBLISH-GHCR-RELEASE"` (fail-closed manual authorization that works on all GitHub account plans, including personal accounts without Environment Required Reviewers).
-3. **GitHub Environment (`ghcr-release`)**: `publish-ghcr` and `attest-and-sign` target the `ghcr-release` environment so Required Reviewers and deployment branch/tag rules can be enforced where supported.
-4. **Public-release security clearance (`--mode public-release`)**: `build-and-validate` runs `scripts/ci/validate_vex_clearance.py --mode public-release` against `security/v1-container-clearance.json`, `security/openvex/v1.0.0.json`, and `security/container-vulnerability-policy.json`, failing closed unless `approval_state == "PUBLIC_RELEASE_CLEARANCE_GRANTED"` and `public_release_clearance.granted == true`.
+- Triggered **exclusively** via manual `workflow_dispatch` on a protected semantic version tag `vX.Y.Z` (`authorize_rc == "PREPARE-RELEASE-CANDIDATE"`).
+- Runs with strictly read-only `permissions: { contents: read }` (zero publication or signing credentials).
+- Verifies `HEAD == GITHUB_SHA`, runs all static/SAST/Gitleaks/Bandit/`pip-audit`/`pytest` gates, builds `_build/image.tar` **once** (`SOURCE_COMMIT_SHA=${GITHUB_SHA}`), generates CycloneDX SBOM, unfiltered Trivy `CRITICAL,HIGH` report, provenance metadata, and `_build/rc-manifest.json`, evaluates `evaluate_container_vulnerabilities.py`, and uploads `verified-rc-bundle` with **30-day retention** (matching the maximum CVE review window).
 
-### Build-Once Promotion, Naming, Signing & Verification
+### Stage 2 — Independent Security Review (`refs/heads/release-approvals`)
 
-1. **`build-and-validate`** (`contents: read`): Runs static, security, and test gates, builds `_build/image.tar` once with `--build-arg SOURCE_COMMIT_SHA=${GITHUB_SHA}`, generates `_build/image.tar.sha256`, CycloneDX SBOM, unfiltered Trivy scan, provenance metadata, and enforces both CVE policy and public-release clearance.
-2. **`publish-ghcr`** (`contents: read`, `packages: write`, rootless pinned `SKOPEO_IMAGE`, no Docker daemon):
-   - Verifies `_build/image.tar` matches `_build/image.tar.sha256` before authentication.
-   - Authenticates to `ghcr.io` using short-lived `GITHUB_TOKEN` via a temporary `0600` authfile inside a `0700` directory (zeroed and deleted in `finally`).
-   - Promotes the exact `_build/image.tar` to `ghcr.io/idsiaducki/sas-ram-mcp:sha-${GITHUB_SHA}` and `ghcr.io/idsiaducki/sas-ram-mcp:<vX.Y.Z>` (never `:latest`).
-   - Verifies the remote OCI manifest digest (`skopeo inspect --format {{.Digest}}`) against the OCI manifest digest from `skopeo copy --digestfile` (never comparing raw `image.tar` SHA-256 to the OCI manifest digest) and writes `_build/ghcr-published-image.txt` and `_build/ghcr-published-digest.txt`.
-3. **`attest-and-sign`** (`contents: read`, `packages: write`, `id-token: write`, `attestations: write`):
-   - Publishes a GitHub Artifact Attestation (`actions/attest-build-provenance`) bound strictly to the published OCI manifest digest.
-   - Signs `ghcr.io/idsiaducki/sas-ram-mcp@sha256:<DIGEST>` with keyless Cosign OIDC (`gcr.io/projectsigstore/cosign:v2.4.3`) and attaches the CycloneDX SBOM predicate (`cosign attest --type cyclonedx`).
+- Release approval metadata lives **outside** the frozen source commit on a dedicated protected orphan branch `refs/heads/release-approvals` under `approvals/vX.Y.Z/clearance.json` and `approvals/vX.Y.Z/openvex.json`.
+- A JSON field alone is **never** accepted as proof of independent review: promotion verifies either a trusted GitHub Pull Request `APPROVED` review by a distinct GitHub user or a GitHub-verified signed commit on `release-approvals` (`--approval-evidence`), matching `independent_review.reviewer_identity` and rejecting self-approval.
+- Configure branch protection on `release-approvals` (require pull request review, restrict force pushes/deletions) and tag protection on `v*`.
+
+### Stage 3 — Promote Approved Artifact to GHCR (`.github/workflows/release-ghcr.yml`)
+
+Triggered **exclusively** via manual `workflow_dispatch` on protected tag `vX.Y.Z` with `release_tag`, `rc_run_id`, and `authorize_release == "PUBLISH-GHCR-RELEASE"` (never on pushes/PRs, never auto-deploys to Kubernetes, **contains zero `docker build` steps**):
+
+1. **`verify-approved-rc`** (`contents: read`, `actions: read`, `pull-requests: read`): Checks out frozen tag `vX.Y.Z` and `refs/heads/release-approvals`, downloads `verified-rc-bundle` from exact `rc_run_id`, verifies all SHA-256 checksums, collects trusted GitHub PR/signed-commit reviewer evidence, runs `evaluate_container_vulnerabilities.py`, and enforces `validate_vex_clearance.py --mode public-release --expected-commit --expected-tag --expected-rc-run-id --approval-evidence`.
+2. **`publish-ghcr`** (`contents: read`, `actions: read`, `packages: write`, `environment: ghcr-release`, rootless pinned `SKOPEO_IMAGE`, no Docker daemon): Downloads `verified-rc-bundle` from `rc_run_id`, verifies `_build/image.tar` against both `_build/image.tar.sha256` and the `verify-approved-rc` job output checksum, promotes the exact archive to `ghcr.io/idsiaducki/sas-ram-mcp:sha-${GITHUB_SHA}` and `:${release_tag}` (never `:latest`), verifies the remote OCI manifest digest, and writes `_build/ghcr-published-image.txt` and `_build/ghcr-published-digest.txt`.
+3. **`attest-and-sign`** (`contents: read`, `packages: write`, `id-token: write`, `attestations: write`, `environment: ghcr-release`): Publishes a GitHub Artifact Attestation (`actions/attest-build-provenance`) and signs `ghcr.io/idsiaducki/sas-ram-mcp@sha256:<DIGEST>` with keyless Cosign OIDC (`gcr.io/projectsigstore/cosign:v2.4.3`), attaching the CycloneDX SBOM predicate.
+
+### Recovery from Expired RC Artifacts or Reviews
+
+If `verified-rc-bundle` expires (> 30 days) or a CVE review window expires, promotion fails closed. Re-run `prepare-release-candidate.yml` to produce a new immutable bundle, complete a fresh independent review on `release-approvals` bound to the new `rc_run_id` and hashes, and then dispatch `release-ghcr.yml`.
 
 ### Verifying a Published Release Image
 

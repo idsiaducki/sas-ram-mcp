@@ -422,18 +422,26 @@ jobs:
             -u "${GITHUB_ACTOR}" --password-stdin >/dev/null
           chmod 600 "${tmp_cfg}/config.json"
           docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            --tmpfs /tmp:rw,noexec,nosuid,size=32m \
+            -e HOME=/tmp \
+            -e DOCKER_CONFIG=/docker-config \
             -e COSIGN_EXPERIMENTAL=1 \
             -e ACTIONS_ID_TOKEN_REQUEST_URL \
             -e ACTIONS_ID_TOKEN_REQUEST_TOKEN \
-            -v "${tmp_cfg}:/root/.docker:ro" \
+            -v "${tmp_cfg}:/docker-config:ro" \
             -v "${GITHUB_WORKSPACE}/_build:/work:ro" \
             "${COSIGN_IMAGE}" \
             sign --yes "${IMAGE_REF}"
           docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            --tmpfs /tmp:rw,noexec,nosuid,size=32m \
+            -e HOME=/tmp \
+            -e DOCKER_CONFIG=/docker-config \
             -e COSIGN_EXPERIMENTAL=1 \
             -e ACTIONS_ID_TOKEN_REQUEST_URL \
             -e ACTIONS_ID_TOKEN_REQUEST_TOKEN \
-            -v "${tmp_cfg}:/root/.docker:ro" \
+            -v "${tmp_cfg}:/docker-config:ro" \
             -v "${GITHUB_WORKSPACE}/_build:/work:ro" \
             "${COSIGN_IMAGE}" \
             attest --predicate /work/sbom-image.cdx.json --type cyclonedx --yes "${IMAGE_REF}"

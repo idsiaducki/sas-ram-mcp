@@ -258,6 +258,14 @@ def test_release_workflow_manual_only_clearance_gated_and_same_artifact_promotio
     assert sign_steps[attest_idx]["with"]["push-to-registry"] is True
     assert sign_steps[cleanup_idx]["if"] == "always()"
 
+    # Cosign runs as non-root UID 65532; must use explicit DOCKER_CONFIG + matching host UID
+    cosign_step = next(s for s in sign_steps if '"${COSIGN_IMAGE}"' in str(s.get("run", "")))
+    cosign_run = str(cosign_step["run"])
+    assert "-e DOCKER_CONFIG=/docker-config" in cosign_run
+    assert '-v "${tmp_cfg}:/docker-config:ro"' in cosign_run
+    assert '--user "$(id -u):$(id -g)"' in cosign_run
+    assert "/root/.docker" not in cosign_run
+
     # Global safety invariants
     assert "kubectl" not in raw
     assert "--ignore-unfixed" not in raw

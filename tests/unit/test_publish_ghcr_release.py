@@ -114,6 +114,7 @@ def test_successful_same_artifact_promotion_and_cleanup(tmp_path: Path) -> None:
     observed_auth_paths: list[Path] = []
     observed_modes: list[tuple[int, int]] = []
     copied_targets: list[str] = []
+    published_tags: set[str] = set()
 
     def _fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         authfile = Path(cmd[cmd.index("--authfile") + 1])
@@ -135,14 +136,17 @@ def test_successful_same_artifact_promotion_and_cleanup(tmp_path: Path) -> None:
             return _completed(cmd, returncode=0)
         if cmd[1] == "copy":
             assert "input" not in kwargs
-            assert cmd[-2] == f"docker-archive:{build_dir / 'image.tar'}"
+            assert cmd[-2] == f"docker-archive:{build_dir.resolve() / 'image.tar'}"
             assert ":latest" not in cmd[-1]
             copied_targets.append(cmd[-1])
+            published_tags.add(cmd[-1])
             Path(cmd[cmd.index("--digestfile") + 1]).write_text(
                 f"{VALID_MANIFEST_DIGEST}\n", encoding="utf-8"
             )
             return _completed(cmd, returncode=0)
         if cmd[1] == "inspect":
+            if cmd[-1] not in published_tags:
+                return _completed(cmd, returncode=1, stderr="manifest unknown")
             return _completed(cmd, returncode=0, stdout=f"{VALID_MANIFEST_DIGEST}\n")
         raise AssertionError(cmd)
 
@@ -211,16 +215,20 @@ def test_auth_failure_redacts_token_and_digest_mismatch_fails_closed(tmp_path: P
 
     # Remote digest mismatch fails closed
     mismatch_dir = _prepare_build_dir(tmp_path / "mismatch")
+    mismatch_copied: set[str] = set()
 
     def _mismatch(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         if cmd[1] == "login":
             return _completed(cmd, returncode=0)
         if cmd[1] == "copy":
+            mismatch_copied.add(cmd[-1])
             Path(cmd[cmd.index("--digestfile") + 1]).write_text(
                 f"{VALID_MANIFEST_DIGEST}\n", encoding="utf-8"
             )
             return _completed(cmd, returncode=0)
         if cmd[1] == "inspect":
+            if cmd[-1] not in mismatch_copied:
+                return _completed(cmd, returncode=1, stderr="manifest unknown")
             return _completed(cmd, returncode=0, stdout=f"{OTHER_MANIFEST_DIGEST}\n")
         raise AssertionError(cmd)
 
@@ -328,3 +336,128 @@ def test_cross_job_archive_checksum_and_workflow_run_binding(
     monkeypatch.setenv("GITHUB_TOKEN", FAKE_TOKEN)
     monkeypatch.delenv("EXPECTED_IMAGE_TAR_SHA256", raising=False)
     assert _MOD.main() == 1
+
+
+def test_pinned_skopeo_container_invocation_and_existing_tag_safety(tmp_path: Path) -> None:
+    pinned_skopeo = "quay.io/skopeo/stable:v1.18.0@sha256:" + ("c" * 64)
+
+    # 1. Unpinned SKOPEO_IMAGE fails closed before any subprocess call
+    build_dir = _prepare_build_dir(tmp_path / "unpinned")
+    with (
+        patch.object(_MOD.subprocess, "run") as mock_run,
+        pytest.raises(_MOD.PublishError, match="SKOPEO_IMAGE must be pinned"),
+    ):
+        _MOD.publish_archive_to_ghcr(
+            build_dir=build_dir,
+            registry_host="ghcr.io",
+            repository="idsiaducki/sas-ram-mcp",
+            commit_sha=VALID_COMMIT_SHA,
+            actor=ACTOR,
+            token=FAKE_TOKEN,
+            skopeo_image="quay.io/skopeo/stable:v1.18.0",
+        )
+    mock_run.assert_not_called()
+
+    # 2. Pinned SKOPEO_IMAGE runs podman with Skopeo subcommands directly (never python3)
+    podman_dir = _prepare_build_dir(tmp_path / "podman")
+    podman_cmds: list[list[str]] = []
+    copied: set[str] = set()
+
+    def _fake_podman(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        podman_cmds.append(cmd)
+        assert cmd[:3] == ["podman", "run", "--rm"]
+        assert "--userns=keep-id" in cmd
+        assert "python3" not in cmd
+        assert FAKE_TOKEN not in " ".join(cmd)
+        img_idx = cmd.index(pinned_skopeo)
+        subcmd = cmd[img_idx + 1]
+        if subcmd == "login":
+            assert "--interactive" in cmd[:img_idx]
+            assert kwargs.get("input") == FAKE_TOKEN
+            return _completed(cmd, returncode=0)
+        if subcmd == "copy":
+            assert "--interactive" not in cmd[:img_idx]
+            copied.add(cmd[-1])
+            Path(cmd[cmd.index("--digestfile") + 1]).write_text(
+                f"{VALID_MANIFEST_DIGEST}\n", encoding="utf-8"
+            )
+            return _completed(cmd, returncode=0)
+        if subcmd == "inspect":
+            if cmd[-1] not in copied:
+                return _completed(cmd, returncode=1, stderr="manifest unknown")
+            return _completed(cmd, returncode=0, stdout=f"{VALID_MANIFEST_DIGEST}\n")
+        raise AssertionError(cmd)
+
+    with patch.object(_MOD.subprocess, "run", side_effect=_fake_podman):
+        ref = _MOD.publish_archive_to_ghcr(
+            build_dir=podman_dir,
+            registry_host="ghcr.io",
+            repository="idsiaducki/sas-ram-mcp",
+            commit_sha=VALID_COMMIT_SHA,
+            actor=ACTOR,
+            token=FAKE_TOKEN,
+            release_tag="v1.0.0",
+            skopeo_image=pinned_skopeo,
+        )
+    assert ref == f"ghcr.io/idsiaducki/sas-ram-mcp@{VALID_MANIFEST_DIGEST}"
+    assert len(podman_cmds) >= 5
+
+    # 3. Existing destination tag with MATCHING digest is verified idempotently without copy
+    idem_dir = _prepare_build_dir(tmp_path / "idempotent")
+    copy_called = False
+
+    def _already_published(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        nonlocal copy_called
+        if cmd[1] == "login":
+            return _completed(cmd, returncode=0)
+        if cmd[1] == "copy":
+            copy_called = True
+            return _completed(cmd, returncode=0)
+        if cmd[1] == "inspect":
+            return _completed(cmd, returncode=0, stdout=f"{VALID_MANIFEST_DIGEST}\n")
+        raise AssertionError(cmd)
+
+    with patch.object(_MOD.subprocess, "run", side_effect=_already_published):
+        ref_idem = _MOD.publish_archive_to_ghcr(
+            build_dir=idem_dir,
+            registry_host="ghcr.io",
+            repository="idsiaducki/sas-ram-mcp",
+            commit_sha=VALID_COMMIT_SHA,
+            actor=ACTOR,
+            token=FAKE_TOKEN,
+            release_tag="v1.0.0",
+        )
+    assert ref_idem == f"ghcr.io/idsiaducki/sas-ram-mcp@{VALID_MANIFEST_DIGEST}"
+    assert copy_called is False
+
+    # 4. Existing destination tag with DIFFERENT digest fails closed without overwriting
+    conflict_dir = _prepare_build_dir(tmp_path / "conflict")
+    conflict_copy_called = False
+
+    def _conflicting_remote(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        nonlocal conflict_copy_called
+        if cmd[1] == "login":
+            return _completed(cmd, returncode=0)
+        if cmd[1] == "copy":
+            conflict_copy_called = True
+            return _completed(cmd, returncode=0)
+        if cmd[1] == "inspect":
+            if cmd[-1].startswith("docker-archive:"):
+                return _completed(cmd, returncode=0, stdout=f"{VALID_MANIFEST_DIGEST}\n")
+            return _completed(cmd, returncode=0, stdout=f"{OTHER_MANIFEST_DIGEST}\n")
+        raise AssertionError(cmd)
+
+    with (
+        patch.object(_MOD.subprocess, "run", side_effect=_conflicting_remote),
+        pytest.raises(_MOD.PublishError, match="Refusing to overwrite existing GHCR tag"),
+    ):
+        _MOD.publish_archive_to_ghcr(
+            build_dir=conflict_dir,
+            registry_host="ghcr.io",
+            repository="idsiaducki/sas-ram-mcp",
+            commit_sha=VALID_COMMIT_SHA,
+            actor=ACTOR,
+            token=FAKE_TOKEN,
+            release_tag="v1.0.0",
+        )
+    assert conflict_copy_called is False

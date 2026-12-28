@@ -191,14 +191,14 @@ def test_release_workflow_manual_only_clearance_gated_and_same_artifact_promotio
         "packages": "write",
     }
     pub_script = "\n".join(str(s.get("run", "")) for s in pub_job["steps"])
-    assert "podman run --rm --userns=keep-id" in pub_script
-    assert "publish_ghcr_release.py" in pub_script
+    assert "python3 scripts/ci/publish_ghcr_release.py" in pub_script
     assert "docker build" not in pub_script
     assert "docker push" not in pub_script
     assert "docker run" not in pub_script
     pub_step = next(
         s for s in pub_job["steps"] if "publish_ghcr_release.py" in str(s.get("run", ""))
     )
+    assert pub_step["env"]["SKOPEO_IMAGE"] == "${{ env.SKOPEO_IMAGE }}"
     assert (
         pub_step["env"]["EXPECTED_IMAGE_TAR_SHA256"]
         == "${{ needs.verify-approved-rc.outputs.image_tar_sha256 }}"

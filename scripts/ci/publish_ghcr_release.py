@@ -36,6 +36,7 @@ APPROVED_GHCR_REGISTRY = "ghcr.io"
 APPROVED_GHCR_REPOSITORY = "idsiaducki/sas-ram-mcp"
 
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+PINNED_IMAGE_RE = re.compile(r"^[^:\s]+:[^@\s]+@sha256:[0-9a-f]{64}$")
 SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 SEMVER_TAG_RE = re.compile(r"^v\d+\.\d+\.\d+$")
@@ -233,6 +234,43 @@ def _cleanup_auth_dir(tmpdir: Path, authfile: Path) -> None:
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def _validate_skopeo_image(skopeo_image: str | None) -> str | None:
+    """Validate optional pinned Skopeo container image reference (must include @sha256 digest)."""
+    if skopeo_image is None or not skopeo_image.strip():
+        return None
+    cleaned = skopeo_image.strip()
+    if ":latest" in cleaned.lower() or not PINNED_IMAGE_RE.fullmatch(cleaned):
+        raise PublishError(
+            f"SKOPEO_IMAGE must be pinned by immutable @sha256 digest (got {cleaned!r})."
+        )
+    return cleaned
+
+
+def _build_skopeo_cmd(
+    skopeo_args: list[str],
+    *,
+    skopeo_image: str | None,
+    mount_dirs: tuple[Path, ...],
+    interactive: bool = False,
+) -> list[str]:
+    """Build either a direct skopeo command or a rootless podman invocation of SKOPEO_IMAGE."""
+    if skopeo_image is None:
+        return ["skopeo", *skopeo_args]
+    cmd = ["podman", "run", "--rm"]
+    if interactive:
+        cmd.append("--interactive")
+    cmd.append("--userns=keep-id")
+    seen: set[Path] = set()
+    for directory in mount_dirs:
+        resolved = directory.resolve()
+        if resolved not in seen:
+            seen.add(resolved)
+            cmd.extend(["-v", f"{resolved}:{resolved}:rw,Z"])
+    cmd.append(skopeo_image)
+    cmd.extend(skopeo_args)
+    return cmd
+
+
 def publish_archive_to_ghcr(
     *,
     build_dir: Path,
@@ -246,18 +284,21 @@ def publish_archive_to_ghcr(
     expected_commit_sha: str | None = None,
     workflow_run_id: str | None = None,
     expected_workflow_run_id: str | None = None,
+    skopeo_image: str | None = None,
 ) -> str:
     """Publish verified ``_build/image.tar`` to GHCR and return immutable ``@sha256:...`` ref."""
     validated_registry, validated_repo = validate_ghcr_destination(registry_host, repository)
     validated_sha = validate_commit_sha(commit_sha)
     validated_tag = validate_release_tag(release_tag)
     validated_actor, validated_token = validate_credentials(actor, token)
+    validated_skopeo_image = _validate_skopeo_image(skopeo_image)
     validate_workflow_binding(
         commit_sha=validated_sha,
         expected_commit_sha=expected_commit_sha,
         workflow_run_id=workflow_run_id,
         expected_workflow_run_id=expected_workflow_run_id,
     )
+    build_dir = build_dir.resolve()
     validate_build_artifacts(build_dir, expected_archive_sha256=expected_archive_sha256)
 
     primary_tag = f"sha-{validated_sha}"
@@ -267,19 +308,24 @@ def publish_archive_to_ghcr(
 
     secrets = _build_sensitive_values(validated_actor, validated_token)
     tmpdir, authfile = _create_restrictive_auth_dir()
+    mount_dirs = (build_dir, tmpdir)
     remote_manifest_digest = ""
     try:
         login_res = subprocess.run(
-            [
-                "skopeo",
-                "login",
-                "--authfile",
-                str(authfile),
-                "--username",
-                validated_actor,
-                "--password-stdin",
-                validated_registry,
-            ],
+            _build_skopeo_cmd(
+                [
+                    "login",
+                    "--authfile",
+                    str(authfile),
+                    "--username",
+                    validated_actor,
+                    "--password-stdin",
+                    validated_registry,
+                ],
+                skopeo_image=validated_skopeo_image,
+                mount_dirs=mount_dirs,
+                interactive=True,
+            ),
             input=validated_token,
             capture_output=True,
             text=True,
@@ -293,62 +339,126 @@ def publish_archive_to_ghcr(
             raise PublishError(f"skopeo login to GHCR failed{suffix}")
 
         expected_manifest_digest: str | None = None
+        archive_manifest_digest: str | None = None
         for idx, tag in enumerate(tags_to_publish):
             target_ref = f"{validated_registry}/{validated_repo}:{tag}"
-            tmp_digest_file = tmpdir / f"copied-digest-{idx}.txt"
-            copy_res = subprocess.run(
-                [
-                    "skopeo",
-                    "copy",
-                    "--authfile",
-                    str(authfile),
-                    "--digestfile",
-                    str(tmp_digest_file),
-                    f"docker-archive:{build_dir / 'image.tar'}",
-                    f"docker://{target_ref}",
-                ],
+
+            # Pre-flight check: never overwrite an existing destination tag with a different digest
+            preflight_res = subprocess.run(
+                _build_skopeo_cmd(
+                    [
+                        "inspect",
+                        "--authfile",
+                        str(authfile),
+                        "--format",
+                        "{{.Digest}}",
+                        f"docker://{target_ref}",
+                    ],
+                    skopeo_image=validated_skopeo_image,
+                    mount_dirs=mount_dirs,
+                ),
                 capture_output=True,
                 text=True,
                 check=False,
             )
-            if copy_res.returncode != 0:
-                detail = redact_sensitive(copy_res.stderr, sensitive_values=secrets)
-                suffix = f": {detail}" if detail else "."
-                raise PublishError(f"skopeo copy to GHCR failed{suffix}")
-
-            if not tmp_digest_file.is_file():
-                raise PublishError("skopeo copy did not produce a manifest digest file.")
-            copied_digest = tmp_digest_file.read_text(encoding="utf-8").strip()
-            if not DIGEST_RE.fullmatch(copied_digest):
-                raise PublishError(
-                    f"skopeo copy produced an invalid OCI manifest digest: {copied_digest!r}."
+            if preflight_res.returncode == 0:
+                existing_digest = preflight_res.stdout.strip()
+                if not DIGEST_RE.fullmatch(existing_digest):
+                    raise PublishError(
+                        f"Existing GHCR tag {target_ref} returned an invalid digest: "
+                        f"{existing_digest!r}."
+                    )
+                if archive_manifest_digest is None:
+                    arch_res = subprocess.run(
+                        _build_skopeo_cmd(
+                            [
+                                "inspect",
+                                "--format",
+                                "{{.Digest}}",
+                                f"docker-archive:{build_dir / 'image.tar'}",
+                            ],
+                            skopeo_image=validated_skopeo_image,
+                            mount_dirs=mount_dirs,
+                        ),
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    if arch_res.returncode != 0 or not DIGEST_RE.fullmatch(arch_res.stdout.strip()):
+                        raise PublishError(
+                            f"Existing GHCR tag {target_ref} found ({existing_digest}), "
+                            "and approved archive manifest digest could not be verified."
+                        )
+                    archive_manifest_digest = arch_res.stdout.strip()
+                if existing_digest != archive_manifest_digest:
+                    raise PublishError(
+                        f"Refusing to overwrite existing GHCR tag {target_ref}: "
+                        f"remote digest {existing_digest!r} does not match approved RC "
+                        f"digest {archive_manifest_digest!r}."
+                    )
+                inspected_digest = existing_digest
+            else:
+                tmp_digest_file = tmpdir / f"copied-digest-{idx}.txt"
+                copy_res = subprocess.run(
+                    _build_skopeo_cmd(
+                        [
+                            "copy",
+                            "--authfile",
+                            str(authfile),
+                            "--digestfile",
+                            str(tmp_digest_file),
+                            f"docker-archive:{build_dir / 'image.tar'}",
+                            f"docker://{target_ref}",
+                        ],
+                        skopeo_image=validated_skopeo_image,
+                        mount_dirs=mount_dirs,
+                    ),
+                    capture_output=True,
+                    text=True,
+                    check=False,
                 )
+                if copy_res.returncode != 0:
+                    detail = redact_sensitive(copy_res.stderr, sensitive_values=secrets)
+                    suffix = f": {detail}" if detail else "."
+                    raise PublishError(f"skopeo copy to GHCR failed{suffix}")
 
-            inspect_res = subprocess.run(
-                [
-                    "skopeo",
-                    "inspect",
-                    "--authfile",
-                    str(authfile),
-                    "--format",
-                    "{{.Digest}}",
-                    f"docker://{target_ref}",
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if inspect_res.returncode != 0:
-                detail = redact_sensitive(inspect_res.stderr, sensitive_values=secrets)
-                suffix = f": {detail}" if detail else "."
-                raise PublishError(f"skopeo inspect remote digest verification failed{suffix}")
+                if not tmp_digest_file.is_file():
+                    raise PublishError("skopeo copy did not produce a manifest digest file.")
+                copied_digest = tmp_digest_file.read_text(encoding="utf-8").strip()
+                if not DIGEST_RE.fullmatch(copied_digest):
+                    raise PublishError(
+                        f"skopeo copy produced an invalid OCI manifest digest: {copied_digest!r}."
+                    )
 
-            inspected_digest = inspect_res.stdout.strip()
-            if not DIGEST_RE.fullmatch(inspected_digest) or copied_digest != inspected_digest:
-                raise PublishError(
-                    "Published OCI manifest digest mismatch "
-                    f"(copied={copied_digest!r}, remote={inspected_digest!r})."
+                inspect_res = subprocess.run(
+                    _build_skopeo_cmd(
+                        [
+                            "inspect",
+                            "--authfile",
+                            str(authfile),
+                            "--format",
+                            "{{.Digest}}",
+                            f"docker://{target_ref}",
+                        ],
+                        skopeo_image=validated_skopeo_image,
+                        mount_dirs=mount_dirs,
+                    ),
+                    capture_output=True,
+                    text=True,
+                    check=False,
                 )
+                if inspect_res.returncode != 0:
+                    detail = redact_sensitive(inspect_res.stderr, sensitive_values=secrets)
+                    suffix = f": {detail}" if detail else "."
+                    raise PublishError(f"skopeo inspect remote digest verification failed{suffix}")
+
+                inspected_digest = inspect_res.stdout.strip()
+                if not DIGEST_RE.fullmatch(inspected_digest) or copied_digest != inspected_digest:
+                    raise PublishError(
+                        "Published OCI manifest digest mismatch "
+                        f"(copied={copied_digest!r}, remote={inspected_digest!r})."
+                    )
+
             if expected_manifest_digest is None:
                 expected_manifest_digest = inspected_digest
             elif inspected_digest != expected_manifest_digest:
@@ -384,6 +494,7 @@ def main() -> int:
         expected_commit_sha = os.environ.get("EXPECTED_SOURCE_COMMIT_SHA")
         workflow_run_id = os.environ.get("GITHUB_RUN_ID")
         expected_workflow_run_id = os.environ.get("EXPECTED_WORKFLOW_RUN_ID")
+        skopeo_image = os.environ.get("SKOPEO_IMAGE")
         if not commit_sha:
             raise PublishError("Missing required GHCR publication variable: GITHUB_SHA.")
         if expected_archive_sha256 is None:
@@ -402,6 +513,7 @@ def main() -> int:
             expected_commit_sha=expected_commit_sha,
             workflow_run_id=workflow_run_id,
             expected_workflow_run_id=expected_workflow_run_id,
+            skopeo_image=skopeo_image,
         )
     except PublishError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

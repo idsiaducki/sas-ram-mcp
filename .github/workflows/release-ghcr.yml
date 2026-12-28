@@ -312,10 +312,13 @@ jobs:
       actions: read
       packages: write
     steps:
-      - name: Checkout frozen tagged release commit (publisher script only)
+      - name: Checkout workflow ref (publisher script only)
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
-          ref: ${{ needs.verify-approved-rc.outputs.source_commit_sha }}
+          python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Download exact verified-rc-bundle from approved RC run
         uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4
@@ -329,6 +332,7 @@ jobs:
         env:
           GHCR_REGISTRY: ${{ env.GHCR_REGISTRY }}
           GHCR_REPOSITORY: ${{ env.GHCR_REPOSITORY }}
+          SKOPEO_IMAGE: ${{ env.SKOPEO_IMAGE }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           GITHUB_SHA: ${{ needs.verify-approved-rc.outputs.source_commit_sha }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -337,21 +341,7 @@ jobs:
           EXPECTED_WORKFLOW_RUN_ID: ${{ needs.verify-approved-rc.outputs.workflow_run_id }}
         run: |
           set -euo pipefail
-          podman run --rm --userns=keep-id \
-            -e GHCR_REGISTRY \
-            -e GHCR_REPOSITORY \
-            -e GITHUB_SHA \
-            -e GITHUB_ACTOR \
-            -e GITHUB_TOKEN \
-            -e GITHUB_RUN_ID \
-            -e RELEASE_TAG \
-            -e EXPECTED_IMAGE_TAR_SHA256 \
-            -e EXPECTED_SOURCE_COMMIT_SHA \
-            -e EXPECTED_WORKFLOW_RUN_ID \
-            -v "${GITHUB_WORKSPACE}:/work:Z" \
-            -w /work \
-            "${SKOPEO_IMAGE}" \
-            python3 scripts/ci/publish_ghcr_release.py
+          python3 scripts/ci/publish_ghcr_release.py
 
       - name: Upload published immutable GHCR reference metadata
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v4

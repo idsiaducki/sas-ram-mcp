@@ -329,6 +329,68 @@ def _validate_skopeo_image(skopeo_image: str | None) -> str | None:
     return cleaned
 
 
+def _inspect_image_identity(
+    image_ref: str,
+    *,
+    authfile: Path | None,
+    skopeo_image: str | None,
+    mount_dirs: tuple[Path, ...],
+) -> tuple[str, str, list[str]]:
+    """Return (manifest_digest, config_digest, rootfs_diff_ids) via skopeo inspect."""
+    auth_args = ["--authfile", str(authfile)] if authfile is not None else []
+    raw_res = subprocess.run(
+        _build_skopeo_cmd(
+            ["inspect", *auth_args, "--raw", image_ref],
+            skopeo_image=skopeo_image,
+            mount_dirs=mount_dirs,
+        ),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if raw_res.returncode != 0 or not raw_res.stdout.strip():
+        raise PublishError(f"Unable to inspect raw manifest for {image_ref}.")
+    raw_bytes = raw_res.stdout.encode("utf-8")
+    manifest_digest = "sha256:" + hashlib.sha256(raw_bytes).hexdigest()
+    try:
+        manifest_obj = json.loads(raw_res.stdout)
+    except json.JSONDecodeError as exc:
+        raise PublishError(f"Malformed raw manifest JSON for {image_ref}: {exc}") from exc
+    config_digest = str((manifest_obj.get("config") or {}).get("digest") or "").strip()
+    layers = manifest_obj.get("layers")
+    if not DIGEST_RE.fullmatch(config_digest) or not isinstance(layers, list) or not layers:
+        raise PublishError(f"Invalid manifest config digest or layers for {image_ref}.")
+
+    cfg_res = subprocess.run(
+        _build_skopeo_cmd(
+            ["inspect", *auth_args, "--config", image_ref],
+            skopeo_image=skopeo_image,
+            mount_dirs=mount_dirs,
+        ),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if cfg_res.returncode != 0 or not cfg_res.stdout.strip():
+        raise PublishError(f"Unable to inspect image config for {image_ref}.")
+    try:
+        cfg_obj = json.loads(cfg_res.stdout)
+    except json.JSONDecodeError as exc:
+        raise PublishError(f"Malformed image config JSON for {image_ref}: {exc}") from exc
+    diff_ids = (cfg_obj.get("rootfs") or {}).get("diff_ids")
+    if (
+        not isinstance(diff_ids, list)
+        or len(diff_ids) != len(layers)
+        or not all(isinstance(d, str) and DIGEST_RE.fullmatch(d) for d in diff_ids)
+    ):
+        raise PublishError(
+            f"Invalid rootfs.diff_ids in image config for {image_ref} "
+            f"(diff_ids={len(diff_ids) if isinstance(diff_ids, list) else 'invalid'}, "
+            f"layers={len(layers)})."
+        )
+    return manifest_digest, config_digest, diff_ids
+
+
 def _build_skopeo_cmd(
     skopeo_args: list[str],
     *,
@@ -432,11 +494,13 @@ def publish_archive_to_ghcr(
             raise PublishError(f"skopeo login to GHCR failed{suffix}")
 
         expected_manifest_digest: str | None = None
-        archive_manifest_digest: str | None = None
+        local_identity: tuple[str, list[str]] | None = None
         for idx, tag in enumerate(tags_to_publish):
             target_ref = f"{validated_registry}/{validated_repo}:{tag}"
 
-            # Pre-flight check: never overwrite an existing destination tag with a different digest
+            # Pre-flight check: never overwrite an existing destination tag with a different image.
+            # Compare invariant Image Config digest + ordered rootfs.diff_ids (stable across
+            # docker-archive -> remote gzip/OCI manifest conversion).
             preflight_res = subprocess.run(
                 _build_skopeo_cmd(
                     [
@@ -461,33 +525,40 @@ def publish_archive_to_ghcr(
                         f"Existing GHCR tag {target_ref} returned an invalid digest: "
                         f"{existing_digest!r}."
                     )
-                if archive_manifest_digest is None:
-                    arch_res = subprocess.run(
-                        _build_skopeo_cmd(
-                            [
-                                "inspect",
-                                "--format",
-                                "{{.Digest}}",
-                                f"docker-archive:{build_dir / 'image.tar'}",
-                            ],
-                            skopeo_image=validated_skopeo_image,
-                            mount_dirs=mount_dirs,
-                        ),
-                        capture_output=True,
-                        text=True,
-                        check=False,
+                if local_identity is None:
+                    _, local_cfg_digest, local_diff_ids = _inspect_image_identity(
+                        f"docker-archive:{build_dir / 'image.tar'}",
+                        authfile=None,
+                        skopeo_image=validated_skopeo_image,
+                        mount_dirs=mount_dirs,
                     )
-                    if arch_res.returncode != 0 or not DIGEST_RE.fullmatch(arch_res.stdout.strip()):
-                        raise PublishError(
-                            f"Existing GHCR tag {target_ref} found ({existing_digest}), "
-                            "and approved archive manifest digest could not be verified."
-                        )
-                    archive_manifest_digest = arch_res.stdout.strip()
-                if existing_digest != archive_manifest_digest:
+                    manifest_path = build_dir / "rc-manifest.json"
+                    if manifest_path.is_file():
+                        rc_man = json.loads(manifest_path.read_text(encoding="utf-8"))
+                        rc_img_id = rc_man.get("image_id")
+                        if rc_img_id and rc_img_id != local_cfg_digest:
+                            raise PublishError(
+                                f"Local archive config digest ({local_cfg_digest}) does not match "
+                                f"rc-manifest.json image_id ({rc_img_id})."
+                            )
+                    local_identity = (local_cfg_digest, local_diff_ids)
+                _, remote_cfg_digest, remote_diff_ids = _inspect_image_identity(
+                    f"docker://{target_ref}",
+                    authfile=authfile,
+                    skopeo_image=validated_skopeo_image,
+                    mount_dirs=mount_dirs,
+                )
+                local_cfg_digest, local_diff_ids = local_identity
+                if remote_cfg_digest != local_cfg_digest:
                     raise PublishError(
                         f"Refusing to overwrite existing GHCR tag {target_ref}: "
-                        f"remote digest {existing_digest!r} does not match approved RC "
-                        f"digest {archive_manifest_digest!r}."
+                        f"remote config digest {remote_cfg_digest!r} does not match approved RC "
+                        f"config digest {local_cfg_digest!r}."
+                    )
+                if remote_diff_ids != local_diff_ids:
+                    raise PublishError(
+                        f"Refusing to overwrite existing GHCR tag {target_ref}: "
+                        "remote rootfs.diff_ids layers do not match approved RC layers."
                     )
                 inspected_digest = existing_digest
             else:

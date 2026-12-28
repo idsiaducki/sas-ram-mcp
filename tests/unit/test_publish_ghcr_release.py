@@ -402,11 +402,37 @@ def test_pinned_skopeo_container_invocation_and_existing_tag_safety(tmp_path: Pa
     assert ref == f"ghcr.io/idsiaducki/sas-ram-mcp@{VALID_MANIFEST_DIGEST}"
     assert len(podman_cmds) >= 5
 
-    # 3. Existing destination tag with MATCHING digest is verified idempotently without copy
+    # 3. Existing destination tag with DIFFERENT manifest representation (docker-archive vs
+    # remote gzipped manifest) but IDENTICAL config digest & rootfs.diff_ids -> idempotent pass
+    import json
+
+    cfg_digest = "sha256:" + ("3a7ff8ce" * 8)
+    other_cfg_digest = "sha256:" + ("99999999" * 8)
+    layer_diff_ids = ["sha256:" + ("aa" * 32), "sha256:" + ("bb" * 32)]
+    other_layer_diff_ids = ["sha256:" + ("aa" * 32), "sha256:" + ("cc" * 32)]
+
+    def _raw_manifest(config_d: str, media_type: str, layer_mt: str) -> str:
+        return json.dumps(
+            {
+                "schemaVersion": 2,
+                "mediaType": media_type,
+                "config": {"digest": config_d, "size": 100},
+                "layers": [
+                    {"mediaType": layer_mt, "digest": "sha256:" + ("11" * 32), "size": 10},
+                    {"mediaType": layer_mt, "digest": "sha256:" + ("22" * 32), "size": 20},
+                ],
+            }
+        )
+
+    def _config_json(diffs: list[str]) -> str:
+        return json.dumps({"rootfs": {"type": "layers", "diff_ids": diffs}})
+
     idem_dir = _prepare_build_dir(tmp_path / "idempotent")
     copy_called = False
 
-    def _already_published(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+    def _already_published_diff_manifest(
+        cmd: list[str], **kwargs: Any
+    ) -> subprocess.CompletedProcess[str]:
         nonlocal copy_called
         if cmd[1] == "login":
             return _completed(cmd, returncode=0)
@@ -414,10 +440,30 @@ def test_pinned_skopeo_container_invocation_and_existing_tag_safety(tmp_path: Pa
             copy_called = True
             return _completed(cmd, returncode=0)
         if cmd[1] == "inspect":
+            if "--raw" in cmd:
+                if cmd[-1].startswith("docker-archive:"):
+                    return _completed(
+                        cmd,
+                        stdout=_raw_manifest(
+                            cfg_digest,
+                            "application/vnd.oci.image.manifest.v1+json",
+                            "application/vnd.oci.image.layer.v1.tar",
+                        ),
+                    )
+                return _completed(
+                    cmd,
+                    stdout=_raw_manifest(
+                        cfg_digest,
+                        "application/vnd.docker.distribution.manifest.v2+json",
+                        "application/vnd.docker.image.rootfs.diff.tar.gzip",
+                    ),
+                )
+            if "--config" in cmd:
+                return _completed(cmd, stdout=_config_json(layer_diff_ids))
             return _completed(cmd, returncode=0, stdout=f"{VALID_MANIFEST_DIGEST}\n")
         raise AssertionError(cmd)
 
-    with patch.object(_MOD.subprocess, "run", side_effect=_already_published):
+    with patch.object(_MOD.subprocess, "run", side_effect=_already_published_diff_manifest):
         ref_idem = _MOD.publish_archive_to_ghcr(
             build_dir=idem_dir,
             registry_host="ghcr.io",
@@ -430,11 +476,11 @@ def test_pinned_skopeo_container_invocation_and_existing_tag_safety(tmp_path: Pa
     assert ref_idem == f"ghcr.io/idsiaducki/sas-ram-mcp@{VALID_MANIFEST_DIGEST}"
     assert copy_called is False
 
-    # 4. Existing destination tag with DIFFERENT digest fails closed without overwriting
-    conflict_dir = _prepare_build_dir(tmp_path / "conflict")
+    # 4. Existing destination tag with DIFFERENT image config fails closed without overwriting
+    conflict_dir = _prepare_build_dir(tmp_path / "conflict_cfg")
     conflict_copy_called = False
 
-    def _conflicting_remote(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+    def _conflicting_config(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         nonlocal conflict_copy_called
         if cmd[1] == "login":
             return _completed(cmd, returncode=0)
@@ -442,14 +488,24 @@ def test_pinned_skopeo_container_invocation_and_existing_tag_safety(tmp_path: Pa
             conflict_copy_called = True
             return _completed(cmd, returncode=0)
         if cmd[1] == "inspect":
-            if cmd[-1].startswith("docker-archive:"):
-                return _completed(cmd, returncode=0, stdout=f"{VALID_MANIFEST_DIGEST}\n")
+            if "--raw" in cmd:
+                d = cfg_digest if cmd[-1].startswith("docker-archive:") else other_cfg_digest
+                return _completed(
+                    cmd,
+                    stdout=_raw_manifest(
+                        d,
+                        "application/vnd.docker.distribution.manifest.v2+json",
+                        "application/vnd.docker.image.rootfs.diff.tar.gzip",
+                    ),
+                )
+            if "--config" in cmd:
+                return _completed(cmd, stdout=_config_json(layer_diff_ids))
             return _completed(cmd, returncode=0, stdout=f"{OTHER_MANIFEST_DIGEST}\n")
         raise AssertionError(cmd)
 
     with (
-        patch.object(_MOD.subprocess, "run", side_effect=_conflicting_remote),
-        pytest.raises(_MOD.PublishError, match="Refusing to overwrite existing GHCR tag"),
+        patch.object(_MOD.subprocess, "run", side_effect=_conflicting_config),
+        pytest.raises(_MOD.PublishError, match="remote config digest"),
     ):
         _MOD.publish_archive_to_ghcr(
             build_dir=conflict_dir,
@@ -461,6 +517,52 @@ def test_pinned_skopeo_container_invocation_and_existing_tag_safety(tmp_path: Pa
             release_tag="v1.0.0",
         )
     assert conflict_copy_called is False
+
+    # 5. Existing destination tag with DIFFERENT rootfs.diff_ids layers fails closed
+    conflict_layers_dir = _prepare_build_dir(tmp_path / "conflict_layers")
+    conflict_layers_copy = False
+
+    def _conflicting_layers(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        nonlocal conflict_layers_copy
+        if cmd[1] == "login":
+            return _completed(cmd, returncode=0)
+        if cmd[1] == "copy":
+            conflict_layers_copy = True
+            return _completed(cmd, returncode=0)
+        if cmd[1] == "inspect":
+            if "--raw" in cmd:
+                return _completed(
+                    cmd,
+                    stdout=_raw_manifest(
+                        cfg_digest,
+                        "application/vnd.docker.distribution.manifest.v2+json",
+                        "application/vnd.docker.image.rootfs.diff.tar.gzip",
+                    ),
+                )
+            if "--config" in cmd:
+                diffs = (
+                    layer_diff_ids
+                    if cmd[-1].startswith("docker-archive:")
+                    else other_layer_diff_ids
+                )
+                return _completed(cmd, stdout=_config_json(diffs))
+            return _completed(cmd, returncode=0, stdout=f"{OTHER_MANIFEST_DIGEST}\n")
+        raise AssertionError(cmd)
+
+    with (
+        patch.object(_MOD.subprocess, "run", side_effect=_conflicting_layers),
+        pytest.raises(_MOD.PublishError, match="rootfs.diff_ids layers"),
+    ):
+        _MOD.publish_archive_to_ghcr(
+            build_dir=conflict_layers_dir,
+            registry_host="ghcr.io",
+            repository="idsiaducki/sas-ram-mcp",
+            commit_sha=VALID_COMMIT_SHA,
+            actor=ACTOR,
+            token=FAKE_TOKEN,
+            release_tag="v1.0.0",
+        )
+    assert conflict_layers_copy is False
 
 
 def test_release_ghcr_4_regression_main_head_differs_from_frozen_source_commit(

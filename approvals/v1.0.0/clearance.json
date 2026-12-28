@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "release": "v1.0.0",
+  "approval_state": "MAINTAINER_RISK_ACCEPTED_RELEASE",
+  "container_architecture": {
+    "builder_image": "python:3.12-slim-trixie@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76",
+    "runtime_image": "gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd",
+    "os": "debian 13.8",
+    "python_version": "3.12.16",
+    "debian_os_packages_count": 18,
+    "python_packages_count": 66
+  },
+  "artifact_binding": {
+    "artifact_source_commit": "6ab01a956e80dbfbece3030681744e06f4f6246b",
+    "assessment_repository_commit": "6ab01a956e80dbfbece3030681744e06f4f6246b",
+    "rc_workflow_run_id": "52349608829",
+    "rc_manifest_sha256": "433091d3042519f20daa747d6564f0a192f2d1db60df049a009a7b6a4e622619",
+    "image_artifact_sha256": "59c561e4ad3ee84d97085dd67f6e0056bc1b2639ea35ab77b814d546becd08b8",
+    "image_id": "sha256:3a7ff8ce2dbb1f9347d94ab14179a97b36cc150bab2839328e7c4f37b840732a",
+    "published_oci_digest": null,
+    "sbom_sha256": "1671b710ec8503cce6753c68d9577463eaf070349c5e4e2c496b7bfb0fde3d5a",
+    "trivy_sha256": "9063ade5bf3ab368222b9691722f819c80e83f45fb75b0a1d51d858020836f3b",
+    "provenance_sha256": "34d2ee322538bfe7736c233fe6512ed739b253cf8d890ba08ac0f0e27330af5b",
+    "vex_path": "approvals/v1.0.0/openvex.json",
+    "vex_sha256": "d5e01231aa8e6a3d6f3b3b1a588823f814aacc1f752568d9abc3b6864ae15397"
+  },
+  "review_window": {
+    "review_date": "2026-12-28",
+    "expires": "2027-01-27",
+    "max_window_days": 30
+  },
+  "external_verification": {
+    "verified_date": "2026-12-28",
+    "authoritative_sources": [
+      "Debian Security Tracker",
+      "Debian trixie package repository",
+      "Docker Official Images (python:3.12-slim-trixie)",
+      "Google Distroless (gcr.io/distroless/cc-debian13:nonroot)",
+      "pip-audit / OSV"
+    ],
+    "trixie_unfixed_high_unique": 1,
+    "trixie_fix_available": 0,
+    "python_vulnerabilities": 0,
+    "python_fixable_vulnerabilities": 0,
+    "eliminated_slim_high_cves": 15
+  },
+  "affected_findings_mitigation": [
+    {
+      "cve": "CVE-2026-146838",
+      "status": "affected",
+      "component": "libc6",
+      "installed_version": "2.41-12+deb13u6",
+      "risk_acceptance_required": true,
+      "impact_statement": "libc6 (2.41-12+deb13u6) and gconv modules CP1255.so/CP1258.so are present in the Distroless runtime image (gcr.io/distroless/cc-debian13:nonroot), and no supported Debian trixie fix is available (<no-dsa>). Exploitability is materially constrained because LANG/LC_* are unset (C/utf-8), /usr/lib/locale and /usr/share/i18n are absent, yi_US cannot be activated via setlocale(), /usr/bin/iconv, /usr/bin/locale, and /bin/sh are absent, and neither MCPRAM nor /opt/venv site-packages invoke wcrtomb, wcsrtombs, CP1255, or CP1258.",
+      "mitigations": [
+        "non-root UID/GID 10001",
+        "allowPrivilegeEscalation=false",
+        "capabilities.drop=ALL",
+        "RuntimeDefault seccomp",
+        "readOnlyRootFilesystem=true",
+        "no shell, apt, dpkg, iconv, or locale binaries",
+        "LANG/LC_* unset (C/utf-8); /usr/lib/locale and /usr/share/i18n absent",
+        "yi_US locale unavailable (setlocale raises locale.Error)",
+        "zero wcrtomb/wcsrtombs/CP1255/CP1258 code paths in MCPRAM or /opt/venv"
+      ],
+      "remediation_action": "Monitor Debian trixie and Google Distroless cc-debian13:nonroot for a patched libc6 package fixing CVE-2026-146838, refresh the pinned runtime digest immediately when available, and rerun Trivy, CycloneDX SBOM, and container vulnerability-policy gates."
+    }
+  ],
+  "independent_review": {
+    "required": false,
+    "reviewer_role": "independent security reviewer",
+    "reviewer_identity": null,
+    "decision": null,
+    "decision_date": null,
+    "notes": "Not performed; released under explicit maintainer risk acceptance."
+  },
+  "maintainer_approval": {
+    "approved": true,
+    "maintainer_identity": "idsiaducki",
+    "approved_date": "2026-12-28",
+    "explicit_risk_acceptance": true,
+    "risk_acceptance_statement": "Maintainer explicitly accepts bounded risk for CVE-2026-146838 (libc6 2.41-12+deb13u6, no Debian trixie fix) through 2027-01-27 based on documented Distroless runtime compensating controls."
+  },
+  "public_release_clearance": {
+    "granted": true,
+    "granted_date": "2026-12-28",
+    "granted_by_role": "project maintainer",
+    "notes": "Maintainer-approved release - (independent review not performed)."
+  }
+}

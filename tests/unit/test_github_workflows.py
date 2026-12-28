@@ -204,19 +204,17 @@ def test_gitleaks_config_is_narrowly_scoped_and_free_of_commit_shas() -> None:
 
     cfg = tomllib.loads(raw)
     assert cfg["extend"]["useDefault"] is True
-    allowlists = cfg["allowlists"]
-    assert len(allowlists) == 2
+    assert "allowlists" not in cfg, "Gitleaks v8 top-level allowlist must use singular [allowlist]"
+    allowlist = cfg["allowlist"]
+    assert allowlist["condition"] == "AND"
+    assert len(allowlist["paths"]) == 3
+    for p in allowlist["paths"]:
+        assert p.startswith("^tests/unit/test_") and p.endswith(r"\.py$")
 
     def _is_allowlisted(path: str, secret_value: str) -> bool:
-        for rule in allowlists:
-            assert rule["condition"] == "AND"
-            for p in rule["paths"]:
-                assert p.startswith("^tests/unit/test_") and p.endswith(r"\.py$")
-            path_match = any(re.search(p, path) for p in rule["paths"])
-            regex_match = any(re.search(rx, secret_value) for rx in rule["regexes"])
-            if path_match and regex_match:
-                return True
-        return False
+        path_match = any(re.search(p, path) for p in allowlist["paths"])
+        regex_match = any(re.search(rx, secret_value) for rx in allowlist["regexes"])
+        return path_match and regex_match
 
     # Approved synthetic fixtures are allowlisted only on their exact test files
     assert _is_allowlisted("tests/unit/test_milestone_2d_sources.py", "upstream-user-a-token-2d")
@@ -224,12 +222,19 @@ def test_gitleaks_config_is_narrowly_scoped_and_free_of_commit_shas() -> None:
         "tests/unit/test_oauth_proxy_persistence.py",
         "unit-test-only-signing-a-" + ("a" * 32),
     )
+    synthetic_ghcr_fixture = "ghs_" + "FakeShortLivedGitHubActionsToken987654321"
+    assert _is_allowlisted("tests/unit/test_publish_ghcr_release.py", synthetic_ghcr_fixture)
+    assert _is_allowlisted("tests/unit/test_publish_ghcr_release.py", synthetic_ghcr_fixture[:40])
 
     # Real secret-like values are NOT allowlisted even in those files or elsewhere
     synthetic_pat_shape = "ghp_" + "Example" + "Token" + ("9" * 26)
+    realistic_ghs_shape = "ghs_" + "AnotherRealisticTokenValue" + ("7" * 10)
     assert not _is_allowlisted("tests/unit/test_milestone_2d_sources.py", synthetic_pat_shape)
+    assert not _is_allowlisted("tests/unit/test_publish_ghcr_release.py", realistic_ghs_shape)
     assert not _is_allowlisted("src/sas_ram_mcp/auth.py", "upstream-user-a-token-2d")
+    assert not _is_allowlisted("src/sas_ram_mcp/auth.py", synthetic_ghcr_fixture)
     assert not _is_allowlisted("tests/unit/test_security.py", "upstream-user-a-token-2d")
+    assert not _is_allowlisted("tests/unit/test_security.py", synthetic_ghcr_fixture)
 
 
 def test_notice_and_ci_requirements_present() -> None:

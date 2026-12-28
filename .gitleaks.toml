@@ -1,6 +1,6 @@
 # Gitleaks configuration for MCPRAM public repository.
 # Extends all built-in Gitleaks rules and allowlists ONLY verified synthetic
-# test fixtures using strict path + pattern AND conditions (zero directory
+# test fixtures using a strict path + pattern AND condition (zero directory
 # exclusions, zero global secret suppressions, zero commit-SHA overrides).
 
 title = "MCPRAM Gitleaks Policy"
@@ -8,23 +8,17 @@ title = "MCPRAM Gitleaks Policy"
 [extend]
 useDefault = true
 
-[[allowlists]]
-description = "Synthetic redaction-test tokens in Milestone 2D source sanitization unit tests"
+[allowlist]
+description = "Verified synthetic unit-test fixtures only (exact file path AND exact synthetic marker)"
 condition = "AND"
 paths = [
   '^tests/unit/test_milestone_2d_sources\.py$',
+  '^tests/unit/test_oauth_proxy_persistence\.py$',
+  '^tests/unit/test_publish_ghcr_release\.py$',
 ]
 regexes = [
   'upstream-user-[ab]-token-2d',
   'unit-test-only-(?:top|env|nested|flagged|assign)-x{12}',
-]
-
-[[allowlists]]
-description = "Synthetic signing-key fixtures in OAuthProxy persistence/key-rotation unit tests"
-condition = "AND"
-paths = [
-  '^tests/unit/test_oauth_proxy_persistence\.py$',
-]
-regexes = [
   'unit-test-only-signing-[ab]-[ab]{32}',
+  '^ghs[_]FakeShortLivedGitHubActionsToken9876(?:54321)?$',
 ]

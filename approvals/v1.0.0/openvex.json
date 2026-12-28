@@ -1,0 +1,35 @@
+{
+  "@context": "https://openvex.dev/ns/v0.2.0",
+  "@id": "urn:sas-ram-mcp:openvex:v1.0.0:2",
+  "author": "Igor Dsiaducki (sas-ram-mcp maintainer)",
+  "role": "project maintainer",
+  "timestamp": "2026-12-28T17:41:28Z",
+  "last_updated": "2026-12-28T17:41:28Z",
+  "version": 2,
+  "statements": [
+    {
+      "vulnerability": {
+        "name": "CVE-2026-146838",
+        "@id": "https://security-tracker.debian.org/tracker/CVE-2026-146838"
+      },
+      "timestamp": "2026-12-28T17:41:28Z",
+      "products": [
+        {
+          "@id": "urn:sas-ram-mcp:oci-config:sha256:3a7ff8ce2dbb1f9347d94ab14179a97b36cc150bab2839328e7c4f37b840732a",
+          "hashes": {
+            "sha-256": "59c561e4ad3ee84d97085dd67f6e0056bc1b2639ea35ab77b814d546becd08b8"
+          },
+          "subcomponents": [
+            {
+              "@id": "pkg:deb/debian/libc6@2.41-12%2Bdeb13u6?arch=amd64&distro=debian-13.8"
+            }
+          ]
+        }
+      ],
+      "status": "affected",
+      "status_notes": "Debian source package glibc (libc6 2.41-12+deb13u6) and gconv modules CP1255.so/CP1258.so are present in the hardened Distroless runtime image (gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd), and no supported Debian trixie fix is available as of 2026-12-28 (<no-dsa>). Conservatively classified as 'affected' rather than 'not_affected' because libc6 and gconv CP1255/CP1258 modules remain on disk. Compensating runtime controls materially constrain exploitability: LANG/LC_* are unset (C/utf-8), /usr/lib/locale and /usr/share/i18n are absent, yi_US cannot be activated via setlocale(), /usr/bin/iconv, /usr/bin/locale, and /bin/sh are absent, MCPRAM and /opt/venv site-packages contain zero wcrtomb/wcsrtombs/CP1255/CP1258 paths, and the pod runs as non-root UID 10001 with readOnlyRootFilesystem=true, allowPrivilegeEscalation=false, and capabilities.drop=ALL. Product hash sha-256 records the immutable RC image.tar SHA-256 from GitHub Actions run 52349608829 (commit 6ab01a956e80dbfbece3030681744e06f4f6246b), not an OCI registry manifest digest.",
+      "action_statement": "Monitor Debian trixie and Google Distroless cc-debian13:nonroot for a patched libc6 package fixing CVE-2026-146838, refresh the pinned runtime digest immediately when available, and rerun Trivy, CycloneDX SBOM, and container vulnerability-policy gates.",
+      "action_statement_timestamp": "2026-12-28T17:41:28Z"
+    }
+  ]
+}

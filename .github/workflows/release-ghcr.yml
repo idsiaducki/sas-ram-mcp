@@ -392,7 +392,7 @@ jobs:
           echo "image_ref=${IMAGE_REF}" >> "${GITHUB_OUTPUT}"
 
       - name: Publish GitHub build provenance attestation for published digest
-        uses: actions/attest-build-provenance@9df8ad2bfc2c0e52cd38ec913250c6b1d4286121 # v2
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v2
         with:
           subject-name: ${{ env.GHCR_REGISTRY }}/${{ env.GHCR_REPOSITORY }}
           subject-digest: ${{ steps.digest.outputs.digest }}

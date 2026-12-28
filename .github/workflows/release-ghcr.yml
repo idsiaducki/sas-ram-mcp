@@ -334,11 +334,12 @@ jobs:
           GHCR_REPOSITORY: ${{ env.GHCR_REPOSITORY }}
           SKOPEO_IMAGE: ${{ env.SKOPEO_IMAGE }}
           RELEASE_TAG: ${{ inputs.release_tag }}
-          GITHUB_SHA: ${{ needs.verify-approved-rc.outputs.source_commit_sha }}
+          RELEASE_SOURCE_COMMIT_SHA: ${{ needs.verify-approved-rc.outputs.source_commit_sha }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EXPECTED_IMAGE_TAR_SHA256: ${{ needs.verify-approved-rc.outputs.image_tar_sha256 }}
           EXPECTED_SOURCE_COMMIT_SHA: ${{ needs.verify-approved-rc.outputs.source_commit_sha }}
           EXPECTED_WORKFLOW_RUN_ID: ${{ needs.verify-approved-rc.outputs.workflow_run_id }}
+          EXPECTED_RC_WORKFLOW_RUN_ID: ${{ needs.verify-approved-rc.outputs.rc_workflow_run_id }}
         run: |
           set -euo pipefail
           python3 scripts/ci/publish_ghcr_release.py

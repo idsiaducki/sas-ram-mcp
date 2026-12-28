@@ -199,6 +199,11 @@ def test_release_workflow_manual_only_clearance_gated_and_same_artifact_promotio
         s for s in pub_job["steps"] if "publish_ghcr_release.py" in str(s.get("run", ""))
     )
     assert pub_step["env"]["SKOPEO_IMAGE"] == "${{ env.SKOPEO_IMAGE }}"
+    assert "GITHUB_SHA" not in pub_step["env"]
+    assert (
+        pub_step["env"]["RELEASE_SOURCE_COMMIT_SHA"]
+        == "${{ needs.verify-approved-rc.outputs.source_commit_sha }}"
+    )
     assert (
         pub_step["env"]["EXPECTED_IMAGE_TAR_SHA256"]
         == "${{ needs.verify-approved-rc.outputs.image_tar_sha256 }}"
@@ -210,6 +215,10 @@ def test_release_workflow_manual_only_clearance_gated_and_same_artifact_promotio
     assert (
         pub_step["env"]["EXPECTED_WORKFLOW_RUN_ID"]
         == "${{ needs.verify-approved-rc.outputs.workflow_run_id }}"
+    )
+    assert (
+        pub_step["env"]["EXPECTED_RC_WORKFLOW_RUN_ID"]
+        == "${{ needs.verify-approved-rc.outputs.rc_workflow_run_id }}"
     )
 
     sign_job = jobs["attest-and-sign"]

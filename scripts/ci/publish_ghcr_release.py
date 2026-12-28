@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -204,6 +205,88 @@ def validate_workflow_binding(
             )
 
 
+def validate_rc_artifact_identity(
+    build_dir: Path,
+    *,
+    commit_sha: str,
+    actual_tar_sha: str,
+    release_tag: str | None = None,
+    expected_rc_workflow_run_id: str | None = None,
+) -> None:
+    """Validate frozen commit, tag, archive SHA, and RC run ID against provenance/manifest."""
+    prov_path = build_dir / "provenance.json"
+    try:
+        prov_data = json.loads(prov_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise PublishError(f"Malformed provenance.json: {exc}") from exc
+    if not isinstance(prov_data, dict):
+        raise PublishError("Malformed provenance.json: expected JSON object.")
+
+    build_def = prov_data.get("buildDefinition")
+    if isinstance(build_def, dict):
+        ext_params = build_def.get("externalParameters")
+        prov_commit = ext_params.get("source_commit_sha") if isinstance(ext_params, dict) else None
+        if prov_commit != commit_sha:
+            raise PublishError(
+                "Provenance source commit mismatch: provenance.json does not match "
+                "frozen release source commit."
+            )
+    subject = prov_data.get("subject")
+    if isinstance(subject, dict):
+        digest = subject.get("digest")
+        prov_tar_sha = digest.get("sha256") if isinstance(digest, dict) else None
+        if prov_tar_sha != actual_tar_sha:
+            raise PublishError(
+                "Provenance archive SHA-256 mismatch: provenance.json does not match image.tar."
+            )
+    if expected_rc_workflow_run_id is not None:
+        cleaned_rc_run = expected_rc_workflow_run_id.strip()
+        if not cleaned_rc_run:
+            raise PublishError("EXPECTED_RC_WORKFLOW_RUN_ID is empty.")
+        run_details = prov_data.get("runDetails")
+        builder = run_details.get("builder") if isinstance(run_details, dict) else None
+        builder_id = builder.get("id") if isinstance(builder, dict) else None
+        if builder_id != f"github-actions:{cleaned_rc_run}":
+            raise PublishError(
+                f"Provenance RC workflow run ID mismatch: expected "
+                f"'github-actions:{cleaned_rc_run}', got {builder_id!r}."
+            )
+
+    manifest_path = build_dir / "rc-manifest.json"
+    if manifest_path.is_file():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise PublishError(f"Malformed rc-manifest.json: {exc}") from exc
+        if not isinstance(manifest, dict):
+            raise PublishError("Malformed rc-manifest.json: expected JSON object.")
+        if manifest.get("source_commit_sha") != commit_sha:
+            raise PublishError(
+                "RC manifest source commit mismatch: rc-manifest.json does not match "
+                "frozen release source commit."
+            )
+        if manifest.get("image_artifact_sha256") != actual_tar_sha:
+            raise PublishError(
+                "RC manifest archive SHA-256 mismatch: rc-manifest.json does not match image.tar."
+            )
+        if release_tag is not None and manifest.get("release_tag") != release_tag:
+            raise PublishError(
+                f"RC manifest release tag mismatch: expected {release_tag!r}, "
+                f"got {manifest.get('release_tag')!r}."
+            )
+        if (
+            expected_rc_workflow_run_id is not None
+            and str(manifest.get("rc_workflow_run_id") or "") != expected_rc_workflow_run_id.strip()
+        ):
+            raise PublishError(
+                f"RC manifest workflow run ID mismatch: expected "
+                f"{expected_rc_workflow_run_id.strip()!r}, "
+                f"got {manifest.get('rc_workflow_run_id')!r}."
+            )
+    elif expected_rc_workflow_run_id is not None:
+        raise PublishError("Required verified RC manifest missing: _build/rc-manifest.json.")
+
+
 def _create_restrictive_auth_dir() -> tuple[Path, Path]:
     """Create a 0700 temporary directory and pre-initialize a 0600 auth.json file."""
     tmpdir = Path(tempfile.mkdtemp(prefix="ghcr-auth-"))
@@ -284,6 +367,7 @@ def publish_archive_to_ghcr(
     expected_commit_sha: str | None = None,
     workflow_run_id: str | None = None,
     expected_workflow_run_id: str | None = None,
+    expected_rc_workflow_run_id: str | None = None,
     skopeo_image: str | None = None,
 ) -> str:
     """Publish verified ``_build/image.tar`` to GHCR and return immutable ``@sha256:...`` ref."""
@@ -299,7 +383,16 @@ def publish_archive_to_ghcr(
         expected_workflow_run_id=expected_workflow_run_id,
     )
     build_dir = build_dir.resolve()
-    validate_build_artifacts(build_dir, expected_archive_sha256=expected_archive_sha256)
+    actual_tar_sha = validate_build_artifacts(
+        build_dir, expected_archive_sha256=expected_archive_sha256
+    )
+    validate_rc_artifact_identity(
+        build_dir,
+        commit_sha=validated_sha,
+        actual_tar_sha=actual_tar_sha,
+        release_tag=validated_tag,
+        expected_rc_workflow_run_id=expected_rc_workflow_run_id,
+    )
 
     primary_tag = f"sha-{validated_sha}"
     tags_to_publish = [primary_tag]
@@ -486,7 +579,11 @@ def main() -> int:
     try:
         registry_host = os.environ.get("GHCR_REGISTRY", APPROVED_GHCR_REGISTRY).strip()
         repository = os.environ.get("GHCR_REPOSITORY", APPROVED_GHCR_REPOSITORY).strip()
-        commit_sha = os.environ.get("GITHUB_SHA", "").strip()
+        # Prefer explicit frozen release source commit over reserved runner GITHUB_SHA
+        # (which holds main HEAD when release-ghcr.yml is dispatched from main).
+        commit_sha = (
+            os.environ.get("RELEASE_SOURCE_COMMIT_SHA") or os.environ.get("GITHUB_SHA") or ""
+        ).strip()
         release_tag = os.environ.get("RELEASE_TAG")
         actor = os.environ.get("GITHUB_ACTOR")
         token = os.environ.get("GITHUB_TOKEN")
@@ -494,9 +591,12 @@ def main() -> int:
         expected_commit_sha = os.environ.get("EXPECTED_SOURCE_COMMIT_SHA")
         workflow_run_id = os.environ.get("GITHUB_RUN_ID")
         expected_workflow_run_id = os.environ.get("EXPECTED_WORKFLOW_RUN_ID")
+        expected_rc_workflow_run_id = os.environ.get("EXPECTED_RC_WORKFLOW_RUN_ID")
         skopeo_image = os.environ.get("SKOPEO_IMAGE")
         if not commit_sha:
-            raise PublishError("Missing required GHCR publication variable: GITHUB_SHA.")
+            raise PublishError(
+                "Missing required GHCR publication variable: RELEASE_SOURCE_COMMIT_SHA."
+            )
         if expected_archive_sha256 is None:
             raise PublishError(
                 "Missing required cross-job archive checksum: EXPECTED_IMAGE_TAR_SHA256."
@@ -513,6 +613,7 @@ def main() -> int:
             expected_commit_sha=expected_commit_sha,
             workflow_run_id=workflow_run_id,
             expected_workflow_run_id=expected_workflow_run_id,
+            expected_rc_workflow_run_id=expected_rc_workflow_run_id,
             skopeo_image=skopeo_image,
         )
     except PublishError as exc:

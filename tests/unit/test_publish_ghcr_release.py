@@ -461,3 +461,131 @@ def test_pinned_skopeo_container_invocation_and_existing_tag_safety(tmp_path: Pa
             release_tag="v1.0.0",
         )
     assert conflict_copy_called is False
+
+
+def test_release_ghcr_4_regression_main_head_differs_from_frozen_source_commit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reproduce Release GHCR #4: runner GITHUB_SHA (main HEAD) differs from frozen v1.0.0 SHA,
+    while RELEASE_SOURCE_COMMIT_SHA, provenance.json, and rc-manifest.json all match."""
+    import json
+
+    frozen_sha = "6ab01a956e80dbfbece3030681744e06f4f6246b"
+    main_head_sha = "9c279ea111111111111111111111111111111111"
+    rc_run_id = "52349608829"
+    promo_run_id = "999888777"
+
+    build_dir = _prepare_build_dir(tmp_path)
+    tar_sha = (build_dir / "image.tar.sha256").read_text(encoding="utf-8").strip().split()[0]
+    (build_dir / "provenance.json").write_text(
+        json.dumps(
+            {
+                "schema": "slsa-compatible-provenance-metadata/v1",
+                "subject": {"digest": {"sha256": tar_sha}},
+                "buildDefinition": {"externalParameters": {"source_commit_sha": frozen_sha}},
+                "runDetails": {"builder": {"id": f"github-actions:{rc_run_id}"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (build_dir / "rc-manifest.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "source_commit_sha": frozen_sha,
+                "release_tag": "v1.0.0",
+                "rc_workflow_run_id": rc_run_id,
+                "image_artifact_sha256": tar_sha,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GHCR_REGISTRY", "ghcr.io")
+    monkeypatch.setenv("GHCR_REPOSITORY", "idsiaducki/sas-ram-mcp")
+    monkeypatch.setenv("GITHUB_SHA", main_head_sha)
+    monkeypatch.setenv("RELEASE_SOURCE_COMMIT_SHA", frozen_sha)
+    monkeypatch.setenv("EXPECTED_SOURCE_COMMIT_SHA", frozen_sha)
+    monkeypatch.setenv("RELEASE_TAG", "v1.0.0")
+    monkeypatch.setenv("GITHUB_ACTOR", ACTOR)
+    monkeypatch.setenv("GITHUB_TOKEN", FAKE_TOKEN)
+    monkeypatch.setenv("EXPECTED_IMAGE_TAR_SHA256", tar_sha)
+    monkeypatch.setenv("GITHUB_RUN_ID", promo_run_id)
+    monkeypatch.setenv("EXPECTED_WORKFLOW_RUN_ID", promo_run_id)
+    monkeypatch.setenv("EXPECTED_RC_WORKFLOW_RUN_ID", rc_run_id)
+    monkeypatch.delenv("SKOPEO_IMAGE", raising=False)
+
+    copied_targets: list[str] = []
+    published: set[str] = set()
+
+    def _fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if cmd[1] == "login":
+            return _completed(cmd, returncode=0)
+        if cmd[1] == "copy":
+            copied_targets.append(cmd[-1])
+            published.add(cmd[-1])
+            Path(cmd[cmd.index("--digestfile") + 1]).write_text(
+                f"{VALID_MANIFEST_DIGEST}\n", encoding="utf-8"
+            )
+            return _completed(cmd, returncode=0)
+        if cmd[1] == "inspect":
+            if cmd[-1] not in published:
+                return _completed(cmd, returncode=1, stderr="manifest unknown")
+            return _completed(cmd, returncode=0, stdout=f"{VALID_MANIFEST_DIGEST}\n")
+        raise AssertionError(cmd)
+
+    with patch.object(_MOD.subprocess, "run", side_effect=_fake_run):
+        assert _MOD.main() == 0
+
+    # Published tag MUST use frozen_sha, NEVER main_head_sha
+    assert copied_targets == [
+        f"docker://ghcr.io/idsiaducki/sas-ram-mcp:sha-{frozen_sha}",
+        "docker://ghcr.io/idsiaducki/sas-ram-mcp:v1.0.0",
+    ]
+    assert all(main_head_sha not in t for t in copied_targets)
+
+    # Genuine mismatch in provenance source_commit_sha MUST fail closed before login
+    (build_dir / "provenance.json").write_text(
+        json.dumps(
+            {
+                "schema": "slsa-compatible-provenance-metadata/v1",
+                "subject": {"digest": {"sha256": tar_sha}},
+                "buildDefinition": {"externalParameters": {"source_commit_sha": "0" * 40}},
+                "runDetails": {"builder": {"id": f"github-actions:{rc_run_id}"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with patch.object(_MOD.subprocess, "run") as mock_run:
+        assert _MOD.main() == 1
+    mock_run.assert_not_called()
+
+    # Genuine mismatch in rc-manifest.json source_commit_sha MUST fail closed before login
+    (build_dir / "provenance.json").write_text(
+        json.dumps(
+            {
+                "schema": "slsa-compatible-provenance-metadata/v1",
+                "subject": {"digest": {"sha256": tar_sha}},
+                "buildDefinition": {"externalParameters": {"source_commit_sha": frozen_sha}},
+                "runDetails": {"builder": {"id": f"github-actions:{rc_run_id}"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (build_dir / "rc-manifest.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "source_commit_sha": "0" * 40,
+                "release_tag": "v1.0.0",
+                "rc_workflow_run_id": rc_run_id,
+                "image_artifact_sha256": tar_sha,
+            }
+        ),
+        encoding="utf-8",
+    )
+    with patch.object(_MOD.subprocess, "run") as mock_run:
+        assert _MOD.main() == 1
+    mock_run.assert_not_called()

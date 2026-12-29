@@ -39,7 +39,7 @@ This document defines the measurable security and supply-chain requirements that
 ## 3. Dependency & Base-Image Refresh Policy
 
 - Runtime dependencies are declared in `pyproject.toml` and hash-pinned in `requirements.lock` (`pip install --no-cache-dir --require-hashes --no-deps -r requirements.lock`). See [docs/dependency-management.md](dependency-management.md).
-- `Dockerfile` pins both `builder` and `runtime` stages to `python:3.12-slim-trixie` by SHA-256 digest. Refresh the base digest and lockfile on a scheduled cadence and immediately when upstream fixes arrive for `HIGH`/`CRITICAL` CVEs.
+- `Dockerfile` pins the `builder` stage to `python:3.12-slim-trixie` and the `runtime` stage to `gcr.io/distroless/cc-debian13:nonroot` (no shell, `apt`, `dpkg`, or `pip`) by immutable SHA-256 digests. Refresh the base digests and lockfile on a scheduled cadence and immediately when upstream fixes arrive for `HIGH`/`CRITICAL` CVEs.
 - Blanket `--ignore-unfixed` flags and `.trivyignore` files are prohibited because they hide newly disclosed vulnerabilities. Every unfixed `HIGH` finding must remain visible in raw scan artifacts and carry a finite, non-expired disposition in `security/container-vulnerability-policy.json`. Public releases must not rely on an expired CVE exception.
 
 ---

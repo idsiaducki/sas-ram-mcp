@@ -2,7 +2,7 @@
 
 This document defines the GitHub Actions CI/CD supply-chain security architecture for `sas-ram-mcp` (`https://github.com/idsiaducki/sas-ram-mcp` -> `ghcr.io/idsiaducki/sas-ram-mcp`).
 
-> **Published Release (`v1.0.0`)**: MCPRAM `v1.0.0` is published on GitHub Releases (`https://github.com/idsiaducki/sas-ram-mcp/releases/tag/v1.0.0`) and GHCR at immutable digest `ghcr.io/idsiaducki/sas-ram-mcp@sha256:068267626326da3f5653606e5d41c8f1e90d572c80df852ed0dd2de57e29e184`. All public GHCR promotions are gated by `.github/workflows/prepare-release-candidate.yml` and `.github/workflows/release-ghcr.yml` with fail-closed clearance verification.
+> **Published Release (`v1.0.0`)**: MCPRAM `v1.0.0` is published on GitHub Releases (`https://github.com/idsiaducki/sas-ram-mcp/releases/tag/v1.0.0`) and GHCR at immutable digest `ghcr.io/idsiaducki/sas-ram-mcp@sha256:068267626326da3f5653606e5d41c8f1e90d572c80df852ed0dd2de57e29e184` (frozen source commit `6ab01a956e80dbfbece3030681744e06f4f6246b`, approved RC run `52349608829`, promoted without rebuild by `Release Container to GHCR #9` under `MAINTAINER_RISK_ACCEPTED_RELEASE` recorded on `origin/release-approvals:approvals/v1.0.0/`). All public GHCR promotions are gated by `.github/workflows/prepare-release-candidate.yml` and `.github/workflows/release-ghcr.yml` with fail-closed clearance verification.
 
 ---
 
@@ -49,31 +49,52 @@ Public GHCR releases use a three-stage architecture that eliminates build-vs-app
 
 Triggered **exclusively** via manual `workflow_dispatch` on protected tag `vX.Y.Z` (or from `main` targeting an existing frozen tag `vX.Y.Z` without moving the tag) with `release_tag`, `rc_run_id`, `approval_mode` (`independent-review` default, or `maintainer-approved` with explicit risk acceptance and GitHub-verified maintainer commit — never represented as independent review), and explicit `authorize_release` (`PUBLISH-GHCR-RELEASE` or `PUBLISH-GHCR-MAINTAINER-APPROVED`). Never runs on pushes/PRs, never auto-deploys to Kubernetes, and **contains zero `docker build` steps**:
 
-1. **`verify-approved-rc`** (`contents: read`, `actions: read`, `pull-requests: read`): Checks out frozen tag `vX.Y.Z` and `refs/heads/release-approvals`, downloads `verified-rc-bundle` from exact `rc_run_id`, verifies all SHA-256 checksums, collects trusted GitHub PR/signed-commit reviewer evidence, runs `evaluate_container_vulnerabilities.py`, and enforces `validate_vex_clearance.py --mode public-release --expected-commit --expected-tag --expected-rc-run-id --approval-evidence`.
-2. **`publish-ghcr`** (`contents: read`, `actions: read`, `packages: write`, `environment: ghcr-release`, rootless pinned `SKOPEO_IMAGE`, no Docker daemon): Downloads `verified-rc-bundle` from `rc_run_id`, verifies `_build/image.tar` against both `_build/image.tar.sha256` and the `verify-approved-rc` job output checksum, promotes the exact archive to `ghcr.io/idsiaducki/sas-ram-mcp:sha-${GITHUB_SHA}` and `:${release_tag}` (never `:latest`), verifies the remote OCI manifest digest, and writes `_build/ghcr-published-image.txt` and `_build/ghcr-published-digest.txt`.
-3. **`attest-and-sign`** (`contents: read`, `packages: write`, `id-token: write`, `attestations: write`, `environment: ghcr-release`): Publishes a GitHub Artifact Attestation (`actions/attest-build-provenance`) and signs `ghcr.io/idsiaducki/sas-ram-mcp@sha256:<DIGEST>` with keyless Cosign OIDC (`gcr.io/projectsigstore/cosign:v2.4.3`), attaching the CycloneDX SBOM predicate.
+1. **`verify-approved-rc`** (`contents: read`, `actions: read`, `pull-requests: read`): Resolves the exact frozen tag commit (`refs/tags/${release_tag}`), checks out `refs/heads/release-approvals`, verifies the originating RC run via GitHub Actions API before download, downloads `verified-rc-bundle` from exact `rc_run_id`, verifies all SHA-256 checksums, collects trusted GitHub PR/signed-commit approval evidence, runs `evaluate_container_vulnerabilities.py`, and enforces `validate_vex_clearance.py --mode public-release --approval-mode --expected-commit --expected-tag --expected-rc-run-id --approval-evidence`.
+2. **`publish-ghcr`** (`contents: read`, `actions: read`, `packages: write`, `environment: ghcr-release`, rootless pinned `SKOPEO_IMAGE`, no Docker daemon): Downloads `verified-rc-bundle` from `rc_run_id`, verifies `_build/image.tar` against both `_build/image.tar.sha256` and the `verify-approved-rc` job output checksum, promotes the exact archive to `ghcr.io/idsiaducki/sas-ram-mcp:sha-${RELEASE_SOURCE_COMMIT_SHA}` and `:${release_tag}` (never `:latest`), verifies the remote OCI manifest digest, and writes `_build/ghcr-published-image.txt` and `_build/ghcr-published-digest.txt`.
+3. **`attest-and-sign`** (`contents: read`, `packages: write`, `id-token: write`, `attestations: write`, `environment: ghcr-release`): Produces three distinct, non-interchangeable supply-chain verification artifacts for `ghcr.io/idsiaducki/sas-ram-mcp@sha256:<DIGEST>`:
+   - **GitHub build provenance attestation** (`actions/attest-build-provenance`): Binds the published OCI digest to the GitHub Actions workflow execution (`gh attestation verify`).
+   - **Keyless Cosign OCI signature** (`cosign sign`, pinned `gcr.io/projectsigstore/cosign:v2.4.3`): Cryptographically signs the OCI manifest digest using the GitHub Actions OIDC identity (`cosign verify`).
+   - **CycloneDX SBOM attestation** (`cosign attest --type cyclonedx`): Attaches the verified `_build/sbom-image.cdx.json` predicate to the OCI digest (`cosign verify-attestation --type cyclonedx`).
+
+Keep the four release identifiers distinct when auditing a release:
+
+| Identifier | `v1.0.0` Value | Purpose |
+| --- | --- | --- |
+| **Workflow execution ref** | `refs/heads/main` (`Release Container to GHCR #9`) | Ref that executed `release-ghcr.yml` and appears in the keyless Cosign OIDC certificate identity (`@refs/heads/main` when dispatched from `main`; `@refs/tags/vX.Y.Z` when dispatched on a tag) |
+| **Frozen release source commit** | `6ab01a956e80dbfbece3030681744e06f4f6246b` | Immutable Git commit pointed to by tag `v1.0.0` from which the image was built |
+| **Approved RC run** | `52349608829` (`prepare-release-candidate.yml`) | Read-only CI run that built `_build/image.tar`, SBOM, Trivy report, and provenance once |
+| **Published OCI digest** | `sha256:068267626326da3f5653606e5d41c8f1e90d572c80df852ed0dd2de57e29e184` | Immutable GHCR manifest digest promoted by Skopeo without rebuilding |
 
 ### Recovery from Expired RC Artifacts or Reviews
 
-If `verified-rc-bundle` expires (> 30 days) or a CVE review window expires, promotion fails closed. Re-run `prepare-release-candidate.yml` to produce a new immutable bundle, complete a fresh independent review on `release-approvals` bound to the new `rc_run_id` and hashes, and then dispatch `release-ghcr.yml`.
+If `verified-rc-bundle` expires (> 30 days) or a CVE review window expires, promotion fails closed. Re-run `prepare-release-candidate.yml` to produce a new immutable bundle, complete a fresh review on `release-approvals` bound to the new `rc_run_id` and hashes, and then dispatch `release-ghcr.yml`.
 
 ### Verifying a Published Release Image
 
-Verify the signature and provenance of the published `v1.0.0` release image before deploying:
+Verify the Cosign signature, CycloneDX SBOM attestation, and GitHub build provenance attestation of the published `v1.0.0` release image before deploying. Because `Release Container to GHCR #9` promoted frozen tag `v1.0.0` from `refs/heads/main`, the `v1.0.0` signing identity ends with `@refs/heads/main` (tag-dispatched releases end with `@refs/tags/vX.Y.Z`):
 
 ```bash
 export IMAGE_REF="ghcr.io/idsiaducki/sas-ram-mcp@sha256:068267626326da3f5653606e5d41c8f1e90d572c80df852ed0dd2de57e29e184"
 
+# 1. Keyless Cosign OCI signature verification (v1.0.0 signed by Release Container to GHCR #9 on refs/heads/main)
 cosign verify "${IMAGE_REF}" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-  --certificate-identity-regexp "^https://github\\.com/idsiaducki/sas-ram-mcp/\\.github/workflows/release-ghcr\\.yml@refs/tags/v[0-9]+\\.[0-9]+\\.[0-9]+$"
+  --certificate-identity "https://github.com/idsiaducki/sas-ram-mcp/.github/workflows/release-ghcr.yml@refs/heads/main"
 
+# 2. CycloneDX SBOM attestation verification (distinct from image signature and build provenance)
+cosign verify-attestation --type cyclonedx "${IMAGE_REF}" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  --certificate-identity "https://github.com/idsiaducki/sas-ram-mcp/.github/workflows/release-ghcr.yml@refs/heads/main"
+
+# 3. GitHub build provenance attestation verification
 gh attestation verify "oci://${IMAGE_REF}" --owner idsiaducki
 ```
 
 ---
 
-## 4. Internal CI Acceptance vs. Public Release Security Clearance
+## 4. Internal CI Acceptance vs. Public Release Authorization Paths
 
-- **Internal CI acceptance** (`security/container-vulnerability-policy.json`): Time-limited `REVIEWED_NO_FIX` entries (`<= 30` days) unblock development CI while upstream OS fixes are unavailable and automatically fail closed (`BLOCK_FIX_AVAILABLE`) when a supported fix appears.
-- **Public release security clearance** (`security/v1-container-clearance.json` + `security/openvex/v1.0.0.json`): Internal CI acceptance **never** grants public-release clearance. Public releases require reconciled OpenVEX evidence, non-expired review windows, exact artifact bindings, and explicit `PUBLIC_RELEASE_CLEARANCE_GRANTED`.
+- **Internal CI acceptance** (`security/container-vulnerability-policy.json`): Time-limited `REVIEWED_NO_FIX` entries (`<= 30` days) unblock development CI while upstream OS fixes are unavailable and automatically fail closed (`BLOCK_FIX_AVAILABLE`) when a supported fix appears. Internal CI acceptance **never** grants public-release authorization.
+- **Public release authorization (`origin/release-approvals` under `approvals/vX.Y.Z/`)**: `validate_vex_clearance.py --mode public-release` requires reconciled OpenVEX evidence, non-expired review windows (`<= 30` days), exact RC artifact bindings, and one of two explicitly auditable authorization paths:
+  - **`PUBLIC_RELEASE_CLEARANCE_GRANTED` (`approval_mode=independent-review`, default)**: Independent third-party security review verified via a distinct GitHub PR `APPROVED` review or GitHub-verified signed commit (self-approval rejected).
+  - **`MAINTAINER_RISK_ACCEPTED_RELEASE` (`approval_mode=maintainer-approved`)**: Explicit bounded risk acceptance by the repository maintainer verified via a GitHub-verified commit on `release-approvals` and explicit `PUBLISH-GHCR-MAINTAINER-APPROVED` authorization. Maintainer approval is never represented as independent third-party review (`v1.0.0` used this path; see [docs/security/container-clearance-review.md](security/container-clearance-review.md)).

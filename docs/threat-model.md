@@ -104,7 +104,7 @@ Intended only for Authorization Servers that publish RFC 8414 discovery at the e
 - **Precondition**: Unpinned transitive PyPI resolution or mutable base image tag drift between builds.
 - **Impact**: Unverified package version drift or unreviewed base image changes.
 - **Likelihood**: Low (after fix) | **Risk**: `LOW`
-- **Current Mitigations**: `requirements.lock` pins exact runtime packages with SHA-256 hashes (installed via `pip install --require-hashes --no-deps`); `Dockerfile` pins both `builder` and `runtime` stages to `python:3.12-slim-trixie` by SHA-256 digest; isolated wheel build (`pip wheel --no-deps`) and static lockfile verification tests.
+- **Current Mitigations**: `requirements.lock` pins exact runtime packages with SHA-256 hashes (installed via `pip install --require-hashes --no-deps`); `Dockerfile` pins the `builder` stage to `python:3.12-slim-trixie` and the `runtime` stage to `gcr.io/distroless/cc-debian13:nonroot` (no shell, `apt`, `dpkg`, or `pip`) by immutable SHA-256 digests; isolated wheel build (`pip wheel --no-deps`) and static lockfile verification tests.
 - **Residual Risk**: Runtime vulnerability scanning, SBOM generation, and cryptographic image signing are tracked separately in `TM-01B`.
 - **Recommended Action**: Maintain scheduled dependency lock and base-image digest refreshes per [docs/dependency-management.md](dependency-management.md).
 

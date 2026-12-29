@@ -136,7 +136,7 @@ In `oauth-proxy` mode, FastMCP's stock `OAuthProxy` stores dynamically registere
 
 `sas-ram-mcp` is designed to be portable across generic Kubernetes (Pod Security Standards `restricted`), managed Kubernetes distributions, and OpenShift `restricted`-style admission without hard-coding cloud providers, StorageClasses, ingress controllers, or numeric UIDs in generic manifests:
 
-- **Container image**: Multi-stage build pinned to `python:3.12-slim-trixie` by SHA-256 digest with hash-verified `requirements.lock` and numeric non-root `USER 10001:10001` as the portable image-level default.
+- **Container image**: Multi-stage build pinning `python:3.12-slim-trixie` (`builder`) and `gcr.io/distroless/cc-debian13:nonroot` (`runtime`, no shell, `apt`, `dpkg`, or `pip`) by immutable SHA-256 digests, with hash-verified `requirements.lock`, system TLS trust store, complete `/var/lib/dpkg/status.d/` metadata for SBOM/Trivy scanning, and numeric non-root `USER 10001:10001` as the portable image-level default.
 - **Generic manifests (`deploy/kubernetes/`)**: Enforce `runAsNonRoot: true`, `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem: true`, `capabilities.drop: ["ALL"]`, `seccompProfile.type: RuntimeDefault`, `automountServiceAccountToken: false`, no `ServiceAccount`/RBAC, and `ClusterIP:8000`, while omitting fixed `runAsUser`/`runAsGroup`/`fsGroup` so clusters can assign runtime identity (non-OpenShift clusters may add an environment-specific `fsGroup` overlay when mounting an RWO PVC).
 - **Network isolation**: Optional `deploy/kubernetes/networkpolicy.yaml` restricts ingress to the ingress controller pods on TCP `8000` and restricts egress to cluster DNS (`53`) and HTTPS (`443`) to the SAS Viya endpoint.
 

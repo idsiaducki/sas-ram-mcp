@@ -7,7 +7,7 @@ This document describes the reproducible dependency locking and container base i
 ## 1. Lock Strategy
 
 - **`pyproject.toml`** remains the human-maintained source of direct runtime and development dependency ranges.
-- **`requirements.lock`** is the machine-generated, hash-pinned runtime dependency lockfile targeting **Python 3.12** (`python:3.12-slim`) using standard `pip-tools` (`pip-compile --generate-hashes --strip-extras --no-emit-index-url --no-emit-trusted-host`).
+- **`requirements.lock`** is the machine-generated, hash-pinned runtime dependency lockfile targeting **Python 3.12** (`python:3.12-slim-trixie` builder) using standard `pip-tools` (`pip-compile --generate-hashes --strip-extras --no-emit-index-url --no-emit-trusted-host`).
 - Installing from `requirements.lock` requires only standard `pip` (developers and CI do **not** need `uv`):
 
 ```bash
@@ -28,7 +28,7 @@ docker run --rm \
   -v "$PWD/pyproject.toml:/work/pyproject.toml:ro" \
   -v "$PWD:/out:rw" \
   -w /work \
-  python:3.12-slim@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b \
+  python:3.12-slim-trixie@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 \
   bash -c '
     pip install --no-cache-dir --quiet pip-tools && \
     pip-compile \
@@ -56,7 +56,7 @@ Ordinary branch/MR CI (`lockfile-consistency`) enforces **Approved Lock Validity
 
 A newly published compatible upstream version (for example, `httpx 0.29.0` while `httpx 0.28.1` remains valid and vulnerability-free under `httpx>=0.28,<1.0`) is an **update signal**, **not** evidence that the approved lockfile is broken. The newest release is not automatically the safest release, and ordinary CI does not fail merely because PyPI published a newer compatible version.
 
-To check for available updates without mutating `requirements.lock`, run the separate non-mutating refresh check (also available as the manual/scheduled `dependency-refresh-check` CI job):
+To check for available updates locally without mutating `requirements.lock`, run the separate non-mutating refresh check:
 
 ```bash
 ./scripts/ci/verify_lockfile.sh requirements.lock --check-updates
@@ -80,20 +80,20 @@ Never automatically commit or merge dependency updates. Follow this reviewed seq
 
 ## 3. Base Image Digest Pinning & Refresh Policy
 
-`Dockerfile` pins both `builder` and `runtime` stages to the multi-arch OCI index digest of `python:3.12-slim`:
+`Dockerfile` uses a multi-stage build pinning both stages by immutable multi-arch (`linux/amd64`, `linux/arm64`) OCI index digest:
 
-- **Tag**: `python:3.12-slim-trixie` (`3.12.16-slim-trixie`, Debian `13.8`)
-- **Verified Digest**: `sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b` (verified `2026-11-25`)
+- **Builder stage**: `python:3.12-slim-trixie` (CPython `3.12.16`, Debian `13.8`) — `sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76`
+- **Runtime stage**: `gcr.io/distroless/cc-debian13:nonroot` (Debian `13.8`, non-root, no shell, `apt`, `dpkg`, or `pip`) — `sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd`
 
-Pinning a digest does **not** mean never updating. Refresh the base image digest and `requirements.lock` on a scheduled cadence (recommended weekly/monthly) or immediately for `HIGH`/`CRITICAL` security advisories:
+Pinning a digest does **not** mean never updating. Refresh the pinned builder/runtime digests and `requirements.lock` on a scheduled cadence (recommended weekly/monthly) or immediately for `HIGH`/`CRITICAL` security advisories:
 
-1. Check whether a newer official `python:3.12-slim-trixie` multi-arch index digest exists (read-only; never mutates `Dockerfile`):
+1. Check whether a newer official multi-arch index digest exists for the pinned `Dockerfile` stages (read-only; never mutates `Dockerfile`):
    ```bash
    ./scripts/ci/check_base_refresh.sh Dockerfile
    ```
    (Recommended manual/scheduled review cadence: weekly or immediately upon `HIGH`/`CRITICAL` Debian/Python security advisories; never auto-merge base updates.)
-2. Update both `FROM python:3.12-slim@sha256:...` lines in `Dockerfile`.
-3. Regenerate `requirements.lock` inside the new pinned Python 3.12 image and review dependency release notes.
+2. Update the pinned `FROM python:3.12-slim-trixie@sha256:...` (`builder`) and/or `FROM gcr.io/distroless/cc-debian13:nonroot@sha256:...` (`runtime`) lines in `Dockerfile`.
+3. Regenerate `requirements.lock` inside the pinned `python:3.12-slim-trixie` builder image and review dependency release notes.
 4. Run the full validation & security gate (Ruff, mypy, pytest on Python 3.12 + local Python, container build, SBOM, and CVE scan).
 
 ---
@@ -107,7 +107,7 @@ docker build -t sas-ram-mcp:reproducible-local .
 # Run Ruff, mypy, and pytest in an isolated Python 3.12 container (repo-only copy)
 docker run --rm \
   -v "$PWD:/src_ro:ro" \
-  python:3.12-slim@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b \
+  python:3.12-slim-trixie@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 \
   bash -c '
     cp -r /src_ro /work && cd /work && \
     pip install --no-cache-dir --require-hashes --no-deps -r requirements.lock && \

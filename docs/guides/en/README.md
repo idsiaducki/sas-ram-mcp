@@ -1,13 +1,12 @@
 # MCPRAM Installation & Implementation Guide
 
 - **Language**: English
-- **Canonical**: Yes
 - **Canonical source**: Yes
 - **Translation key**: `guide-en-home`
-- **Applies to**: MCPRAM v1.0 preparation / current main branch
+- **Applies to**: MCPRAM v1.0
 - **SAS RAM API**: v1
-- **Validated SAS Viya contract baseline**: 2026.11
-- **Last reviewed**: 2026-12-01
+- **Validated SAS Viya baseline**: 2026.11
+- **Last reviewed**: 2026-12-29
 
 This guide walks you from zero prior MCPRAM knowledge to a working, validated connection between an MCP (Model Context Protocol) client and **SAS Retrieval Agent Manager (SAS RAM)** API `v1`.
 
@@ -72,6 +71,7 @@ Remote HTTP deployments have two separate URLs with different purposes:
 
 ## Related Reference Documentation
 
+- [Local `stdio` Quickstart](../../quickstart/01-local-stdio.md) and [Kubernetes Streamable HTTP Quickstart](../../quickstart/02-kubernetes-streamable-http.md) — one-page copy-ready setup recipes
 - [COMPATIBILITY.md](../../../COMPATIBILITY.md) — evidence-backed compatibility matrix across clients, transports, and Kubernetes platforms
 - [TROUBLESHOOTING.md](../../../TROUBLESHOOTING.md) — detailed technical troubleshooting reference
 - [SECURITY.md](../../../SECURITY.md) — vulnerability reporting policy

@@ -1,6 +1,6 @@
 # MCPRAM Quickstart — Local `stdio`
 
-Run MCPRAM locally on your workstation as a single-user `stdio` subprocess (no Kubernetes required). For shared multi-user remote access, see [02-kubernetes-streamable-http.md](02-kubernetes-streamable-http.md).
+Run MCPRAM locally on your workstation as a single-user `stdio` subprocess (no Kubernetes required). For shared multi-user remote access, see [02-kubernetes-streamable-http.md](02-kubernetes-streamable-http.md). For step-by-step multilingual guides, compatibility notes, and full troubleshooting, see [docs/guides/README.md](../guides/README.md), [COMPATIBILITY.md](../../COMPATIBILITY.md), and [TROUBLESHOOTING.md](../../TROUBLESHOOTING.md).
 
 ## Container Distribution (GHCR)
 
@@ -57,6 +57,8 @@ docker run --rm --user "$(id -u):$(id -g)" \
 ```
 
 Expected: `auth status` exits `0` with `Usable credential : yes` and `Endpoint compatibility: compatible`.
+
+> **Token expiry**: Local `stdio` mode does **not** automatically refresh expired tokens (`sas-ram-mcp-login` stores only the access token and expiry timestamp). When a token expires, re-run the login command above.
 
 ## 4. Configure Your MCP Client (`RUN ON MCP CLIENT`)
 
@@ -131,5 +133,5 @@ Then configure your MCP client with `"command": "/path/to/sas-ram-mcp/.venv/bin/
 | --- | --- | --- |
 | `manifest unknown` or `unauthorized` on `docker pull` | Digest typo, network/proxy block, or private mirror auth required | Verify the exact `@sha256:` digest from the [v1.0.0 GitHub Release](https://github.com/idsiaducki/sas-ram-mcp/releases/tag/v1.0.0) (never `:latest`), check registry access, or build locally. |
 | `unsafe_permissions` in `auth status` | Group/world permissions on credential file | Run `chmod 700 ~/.sas-ram-mcp && chmod 600 ~/.sas-ram-mcp/credentials.json`. |
-| `Endpoint compatibility: mismatch` or expired token | Cached token host mismatch or expiry | Re-run `sas-ram-mcp-login --endpoint "https://<VIYA_HOST>"` with the exact host used in `SAS_RAM_BASE_URL`. |
+| `Endpoint compatibility: mismatch` or expired token | Cached token host mismatch or expiry (`stdio` mode does not auto-refresh) | Re-run Step 3 (`docker run --rm -it --user "$(id -u):$(id -g)" --entrypoint sas-ram-mcp-login -v "$HOME/.sas-ram-mcp:/tmp/.sas-ram-mcp" "${IMAGE_REF}" --endpoint "https://<VIYA_HOST>" --no-browser`) or `.venv/bin/sas-ram-mcp-login --endpoint "https://<VIYA_HOST>"` with the exact host used in `SAS_RAM_BASE_URL`. |
 | TLS certificate verification error | Enterprise CA not in default trust store | Mount your enterprise CA PEM file and set `SAS_RAM_CA_BUNDLE`; keep `SAS_RAM_VERIFY_SSL=true`. |

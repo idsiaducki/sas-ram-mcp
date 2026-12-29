@@ -2,6 +2,8 @@
 
 Welcome to the step-by-step installation and implementation guides for **MCPRAM** (`sas-ram-mcp`), the Model Context Protocol (MCP) server for **SAS Retrieval Agent Manager (SAS RAM)** API `v1`.
 
+For copy-paste one-page recipes, see [Local `stdio` Quickstart](../quickstart/01-local-stdio.md) and [Kubernetes Streamable HTTP Quickstart](../quickstart/02-kubernetes-streamable-http.md). For compatibility and deeper diagnostics, see [COMPATIBILITY.md](../../COMPATIBILITY.md) and [TROUBLESHOOTING.md](../../TROUBLESHOOTING.md).
+
 ## Languages
 
 | Language | Status | Entry Point |

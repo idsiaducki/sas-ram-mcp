@@ -35,7 +35,7 @@ curl --fail --silent --show-error \
   }'
 ```
 
-Configure exact discovered values (never infer or derive):
+Configure exact discovered values explicitly — remote CLI startup (`sas-ram-mcp --transport streamable-http`) requires both `SAS_RAM_MCP_TOKEN_ISSUER` and `SAS_RAM_MCP_JWKS_URI` to be set explicitly (they are **not** auto-fetched at CLI startup and must never be inferred or derived):
 
 | Discovery Field | Usage in `sas-ram-mcp` |
 | --- | --- |
@@ -54,7 +54,7 @@ Configure exact discovered values (never infer or derive):
 
 When deployed under `/sas-ram-mcp` in `oauth-proxy` mode:
 
-- **Protected Resource URL (`SAS_RAM_MCP_BASE_URL`)**: `https://<SAS_VIYA_HOST>/sas-ram-mcp` (`SAS_RAM_MCP_HTTP_PATH=/sas-ram-mcp`, no path rewrite).
+- **Protected Resource URL (`SAS_RAM_MCP_BASE_URL`)**: `https://<SAS_VIYA_HOST>/sas-ram-mcp` (`SAS_RAM_MCP_HTTP_PATH=/sas-ram-mcp`, no path rewrite). When `SAS_RAM_MCP_BASE_URL` already ends with `SAS_RAM_MCP_HTTP_PATH`, MCPRAM preserves that exact path without duplicating `/sas-ram-mcp` in Protected Resource Metadata and constructs the callback URI as `<SAS_RAM_MCP_BASE_URL>/auth/callback`. For origin-only `SAS_RAM_MCP_BASE_URL` values, the resource URL is `<SAS_RAM_MCP_BASE_URL><SAS_RAM_MCP_HTTP_PATH>`.
 - **RFC 9728 Protected-Resource Metadata**: `/.well-known/oauth-protected-resource/sas-ram-mcp` (no rewrite; `authorization_servers[0] == AS.issuer == https://<SAS_VIYA_HOST>/sas-ram-mcp`).
 - **RFC 8414 Authorization-Server Metadata**: `/.well-known/oauth-authorization-server/sas-ram-mcp` (rewritten by ingress to `/.well-known/oauth-authorization-server`).
 - **Path-Scoped OAuth Endpoints** (rewritten by ingress to FastMCP `OAuthProxy` internal paths):
@@ -125,7 +125,7 @@ MCPRAM restricts `SAS_RAM_MCP_OAUTH_TOKEN_AUTH_METHOD` to two public-client valu
 ## 6. Token Boundary, Signing Key & Persistent State
 
 - **JWT / reference-token boundary**: In `oauth-proxy` mode, FastMCP issues signed MCP reference tokens to MCP clients and maps them internally to the user's upstream SASLogon access token. Only the upstream SASLogon access token is forwarded to SAS RAM via request-scoped `RequestBearerAuthProvider` over a cookie-free HTTP pool; FastMCP's reference JWT is **never** sent to SAS RAM.
-- **MCP server signing key (`SAS_RAM_MCP_JWT_SIGNING_KEY`)**: A server-only secret (`>=32` cryptographically random bytes) used exclusively by FastMCP `OAuthProxy` to sign MCP reference tokens and derive Fernet encryption keys for persistent state. It is **not** a SASLogon `client_secret` and must be stored only in a Kubernetes `Secret` (never in a `ConfigMap`, `.env.example`, Git, or logs):
+- **MCP server signing key (`SAS_RAM_MCP_JWT_SIGNING_KEY`)**: A server-only secret (minimum `32` characters; generate with `secrets.token_urlsafe(48)`) used exclusively by FastMCP `OAuthProxy` to sign MCP reference tokens and derive Fernet encryption keys for persistent state. It is **not** a SASLogon `client_secret` and must be stored only in a Kubernetes `Secret` (never in a `ConfigMap`, `.env.example`, Git, or logs):
   ```bash
   python3 -c 'import secrets; print(secrets.token_urlsafe(48))'
   ```
@@ -138,7 +138,7 @@ MCPRAM restricts `SAS_RAM_MCP_OAUTH_TOKEN_AUTH_METHOD` to two public-client valu
 ## 7. Remote Mode Selection (`oauth-proxy` vs `resource-server`)
 
 - **`SAS_RAM_MCP_AUTH_MODE=oauth-proxy` (recommended for SAS Viya / SASLogon)**: Bridges RFC 8414 + DCR + CIMD for SASLogon using the public client contract above and `SAS_RAM_MCP_JWT_SIGNING_KEY`.
-- **`SAS_RAM_MCP_AUTH_MODE=resource-server` (for RFC 8414 + DCR-compliant Authorization Servers)**: Not recommended for SASLogon because SASLogon does not publish RFC 8414 metadata at the expected path and omits `registration_endpoint`. Requires no `SAS_RAM_MCP_JWT_SIGNING_KEY` and no callback route, verifying `RS256` JWKS signature, exact `iss`, `exp`, `nbf`, `sub`, and `SAS_RAM_MCP_ALLOWED_CLIENT_IDS`.
+- **`SAS_RAM_MCP_AUTH_MODE=resource-server` (for RFC 8414 + DCR-compliant Authorization Servers)**: Not recommended for SASLogon because SASLogon does not publish RFC 8414 metadata at the expected path and omits `registration_endpoint`. Requires no `SAS_RAM_MCP_JWT_SIGNING_KEY` and no callback route, verifying `RS256` JWKS signature, exact `iss`, `exp`, `nbf`, and `sub`. `SAS_RAM_MCP_ALLOWED_CLIENT_IDS` is optional (when unset, `resource-server` runs in issuer-trust compatibility mode), but recommended for strict client identity allowlisting in hardened deployments.
 
 ---
 

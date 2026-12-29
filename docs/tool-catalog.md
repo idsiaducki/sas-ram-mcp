@@ -84,12 +84,12 @@ All upstream responses are bounded by `SAS_RAM_MCP_MAX_RESPONSE_BYTES` (default 
 
 All three observability tools (and `ram_list_queries` above) default to `include_content=false`, replacing free-text content fields with `"[OMITTED: set include_content=true]"` while retaining identifiers, model metadata, status, token counts, and costs. When `include_content=true`, each string inside a content field is truncated to `SAS_RAM_MCP_MAX_FIELD_CHARS` (default `2000`, range `200..20000`) with marker `...[TRUNCATED]`.
 
-| Tool | OpenAPI Schema | Content Fields Omitted by Default (`include_content=false`) | Safe Metadata Always Retained |
+| Tool | OpenAPI Schema | MCP Output Content Fields Omitted by Default (`include_content=false`) | MCP Output Safe Metadata Always Retained |
 | --- | --- | --- | --- |
-| `ram_list_queries` | `minimizedQuery`, `queryOutput` | `content`, `response.answer`, `response.context`, `response.toolCalls` | `id`, `querySessionId`, `parentQueryId`, `origin`, `target`, `targetId`, `errorCode`, `errorText`, `response.usageMetadata` |
-| `ram_list_llm_calls` | `minimizedLlmCall`, `llmCallInput`, `llmCallOutput` | `input.content`, `output.response`, `output.toolCalls` | `id`, `llmId`, `parentQueryId`, `input.modelName`, `input.modelProvider`, `input.temperature`, `promptTokens`, `completionTokens`, `promptCost`, `completionCost` |
-| `ram_list_retrieval_calls` | `minimizedRetrievalCall` | `input`, `output` (retrieved documents / `pageContent`) | `id`, `parentQueryId`, `completionTokens`, `completionCost` |
-| `ram_list_tool_calls` | `minimizedToolCall`, `toolCallOutput` | `input`, `output.content`, `output.structuredContent` | `id`, `parentQueryId`, `toolServerId`, `toolName`, `cost`, `output.isError` |
+| `ram_list_queries` | `minimizedQuery`, `queryOutput` | `content`, `answer`, `context`, `tool_calls` | `id`, `query_session_id`, `parent_query_id`, `origin`, `target`, `target_id`, `error_code`, `error_text`, `usage_metadata` |
+| `ram_list_llm_calls` | `minimizedLlmCall`, `llmCallInput`, `llmCallOutput` | `input_content`, `output_response`, `output_tool_calls` | `id`, `llm_id`, `parent_query_id`, `model_name`, `model_provider`, `temperature`, `prompt_tokens`, `completion_tokens`, `prompt_cost`, `completion_cost` |
+| `ram_list_retrieval_calls` | `minimizedRetrievalCall` | `input`, `output` | `id`, `parent_query_id`, `completion_tokens`, `completion_cost` |
+| `ram_list_tool_calls` | `minimizedToolCall`, `toolCallOutput` | `input`, `output_content`, `output_structured_content` | `id`, `parent_query_id`, `tool_server_id`, `tool_name`, `cost`, `output_is_error` |
 
 ### `ram_list_llm_calls`
 - **Operation**: `GET /llmCalls` (`operationId: getLlmCalls`) | **Risk**: `READ_ONLY` | **Default Exposure**: Exposed by default | **Evidence**: `LIVE-VALIDATED` (read-only)

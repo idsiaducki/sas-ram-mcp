@@ -9,7 +9,7 @@ To aid investigation of any reported vulnerabilities, please follow the [Reporti
 | Version | Supported |
 | --- | --- |
 | Pre-1.0 releases / development snapshots | Not covered by a formal public support promise |
-| `v1.0.x` | Support policy becomes effective upon public `v1.0` release |
+| `v1.0.x` | Supported (active public release line) |
 
 ## Reporting a Vulnerability
 

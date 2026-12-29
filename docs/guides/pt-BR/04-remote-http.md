@@ -8,7 +8,7 @@
 - **Applies to**: MCPRAM v1.0
 - **SAS RAM API**: v1
 - **Validated SAS Viya baseline**: 2026.11
-- **Translation synchronized**: 2026-12-01
+- **Translation synchronized**: 2026-12-29
 
 Este guia explica como o MCPRAM funciona como um serviço HTTPS remoto compartilhado para que o administrador de plataforma compreenda cada componente antes da implantação em Kubernetes em [05 — Implantação em Kubernetes](05-kubernetes.md).
 
@@ -200,6 +200,8 @@ Após a implantação do HTTP remoto (em [05 — Implantação em Kubernetes](05
 4. `POST` não autenticado em `/sas-ram-mcp` retorna HTTP `401` com cabeçalho `WWW-Authenticate`.
 5. Se habilitada, `GET /ram-mcp` retorna HTTP `200` em HTML exibindo o endpoint e a contagem de ferramentas esperados.
 6. Um cliente MCP autenticado executa `ram_status` (`Status: ok`, `API version: 1`) e visualiza `16` ferramentas padrão.
+
+O status `READY 1/1` no Kubernetes confirma apenas a saúde do contêiner e não verifica o registro do cliente OAuth upstream no SASLogon (`sas-ram-mcp`); para verificação via instalador automatizado (`scripts/install_k8s.py`, `SASLOGON_CLIENT_VERIFICATION`), consulte [docs/quickstart/02-kubernetes-streamable-http.md](../../quickstart/02-kubernetes-streamable-http.md).
 
 ## 15. Limites conhecidos
 

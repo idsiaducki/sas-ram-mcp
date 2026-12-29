@@ -4,13 +4,14 @@ This document provides client-specific setup notes, troubleshooting observations
 
 ## Summary of Client Verification States
 
-Compatibility is **never assumed**. Client observations use explicit verification states (`VERIFIED`, `PARTIAL`, `FAILED`, `DOCUMENTED`, `UNVERIFIED`, `NOT SUPPORTED`):
+Compatibility is **never assumed**. Client observations map to the unified evidence classifications defined in [COMPATIBILITY.md](../COMPATIBILITY.md) (`UNIT_TESTED`, `CONTRACT_TESTED`, `LIVE_VALIDATED`, `LIVE_VALIDATED_CONDITIONAL`, `UNVERIFIED`, `UNSUPPORTED_IN_OBSERVED_TEST`; shorthand in acceptance runs: `VERIFIED` = `LIVE_VALIDATED`, `DOCUMENTED` = `UNVERIFIED` setup documented only, `PARTIAL` = `LIVE_VALIDATED_CONDITIONAL`, `FAILED` = `UNSUPPORTED_IN_OBSERVED_TEST`):
 
 | Client | `stdio` | Remote `oauth-proxy` (SASLogon) | Remote `resource-server` (RFC 8414 + DCR AS) |
 | --- | --- | --- | --- |
-| **Google Antigravity** | `VERIFIED` | `VERIFIED` *(via pinned `mcp-remote@0.17.1`)*; `NOT SUPPORTED` *(native `serverUrl`)* | `NOT SUPPORTED` *(against SASLogon)* |
-| **Visual Studio Code** | `DOCUMENTED` | `LIVE-VALIDATED-CONDITIONAL` *(native CIMD; requires outbound HTTPS egress to metadata host)* | `UNVERIFIED` |
+| **Google Antigravity** | `VERIFIED` | `LIVE_VALIDATED` *(via pinned `mcp-remote@0.17.1`)*; `UNSUPPORTED_IN_OBSERVED_TEST` *(native `serverUrl`)* | `UNSUPPORTED_IN_OBSERVED_TEST` *(against SASLogon)* |
+| **Visual Studio Code** | `DOCUMENTED` | `LIVE_VALIDATED_CONDITIONAL` *(native CIMD with GitHub Copilot; requires outbound HTTPS egress to metadata host)* | `UNVERIFIED` |
 | **Claude Code** | `DOCUMENTED` | `UNVERIFIED` | `UNVERIFIED` |
+| **Cursor / Other Clients** | `UNVERIFIED` | `UNVERIFIED` | `UNVERIFIED` |
 
 See [COMPATIBILITY.md](../COMPATIBILITY.md) for the full evidence-backed compatibility matrix across transports, tool surfaces, and Kubernetes platforms.
 
@@ -18,8 +19,8 @@ See [COMPATIBILITY.md](../COMPATIBILITY.md) for the full evidence-backed compati
 
 ## Google Antigravity
 
-- **Local `stdio`**: `LIVE-VALIDATED` against core discovery and query tools using the local credential chain (`sas-ram-mcp-login`).
-- **Remote `oauth-proxy` via pinned bridge**: `LIVE-VALIDATED` using pinned `mcp-remote@0.17.1` across all `16` default tools, all `5` opt-in `WRITE` tools (during an opt-in write window), persistent single-replica PVC restarts, and bounded DCR registration TTL:
+- **Local `stdio`**: `LIVE_VALIDATED` against core discovery and query tools using the local credential chain (`sas-ram-mcp-login`).
+- **Remote `oauth-proxy` via pinned bridge**: `LIVE_VALIDATED` using pinned `mcp-remote@0.17.1` across all `16` default tools, all `5` opt-in `WRITE` tools (during an opt-in write window), persistent single-replica PVC restarts, and bounded DCR registration TTL:
 
 ```json
 {
@@ -41,9 +42,9 @@ See [COMPATIBILITY.md](../COMPATIBILITY.md) for the full evidence-backed compati
 
 ---
 
-## Visual Studio Code
+## Visual Studio Code / GitHub Copilot
 
-- **Native remote MCP via CIMD**: `LIVE-VALIDATED-CONDITIONAL`. Visual Studio Code uses OAuth Client ID Metadata Documents (CIMD) rather than RFC 7591 DCR. FastMCP fetches and validates the client metadata document with built-in SSRF protections, completes SASLogon login, and executes MCP tools.
+- **Native remote MCP via CIMD**: `LIVE_VALIDATED_CONDITIONAL`. Visual Studio Code uses OAuth Client ID Metadata Documents (CIMD) rather than RFC 7591 DCR. FastMCP fetches and validates the client metadata document with built-in SSRF protections, completes SASLogon login, and executes MCP tools.
 - **Outbound HTTPS egress prerequisite**: Native CIMD requires outbound HTTPS from the `sas-ram-mcp` server to the client metadata host.
 - **Security and egress constraint**: In deployments with strict egress `NetworkPolicy` blocking outbound HTTPS to external metadata hosts, native CIMD cannot complete unless that metadata host is explicitly permitted (for example, via an FQDN egress policy where supported by the CNI; note that Cilium `toFQDNs` requires the DNS L7 proxy) or the user connects through a local bridge such as pinned `mcp-remote@0.17.1`.
 
@@ -62,13 +63,13 @@ See [COMPATIBILITY.md](../COMPATIBILITY.md) for the full evidence-backed compati
 - **Remote `resource-server` requirements (RFC 8414 + DCR-compliant AS)**:
   - Intended only for Authorization Servers that publish RFC 8414 metadata at the expected path and expose `registration_endpoint` (not recommended for SASLogon).
   - Exact `client_id` / `azp` values must be observed safely before populating `SAS_RAM_MCP_ALLOWED_CLIENT_IDS` (never invented).
-- **Claude Code & other clients**: `UNVERIFIED` pending live interoperability validation against `sas-ram-mcp`.
+- **Claude Code, Cursor & other clients**: `UNVERIFIED` pending live interoperability validation against `sas-ram-mcp`.
 
 ---
 
 ## Resource-Server Acceptance Test Plan
 
-For deployments targeting an RFC 8414 + DCR-compliant Authorization Server in `resource-server` mode, execute this checklist independently for each target client before changing its status from `UNVERIFIED` to `VERIFIED`:
+For deployments targeting an RFC 8414 + DCR-compliant Authorization Server in `resource-server` mode, execute this checklist independently for each target client before changing its status from `UNVERIFIED` to `LIVE_VALIDATED`:
 
 1. **Google Antigravity**
 2. **Visual Studio Code**
@@ -90,7 +91,7 @@ For deployments targeting an RFC 8414 + DCR-compliant Authorization Server in `r
 6. Send a synthetic prompt exceeding `SAS_RAM_MCP_MAX_QUERY_CHARS` (`>16000` characters) and confirm `[validation_error]` without echoing the prompt.
 7. Trigger concurrent queries above `SAS_RAM_MCP_MAX_CONCURRENT_QUERIES` and confirm excess calls fail fast with `overload_error` while `ram_status` still succeeds.
 8. During bounded onboarding, temporarily enable `SAS_RAM_MCP_LOG_CLIENT_IDENTITY=true` to observe verified `(client_id, azp)` pairs, configure `SAS_RAM_MCP_ALLOWED_CLIENT_IDS`, and reset `SAS_RAM_MCP_LOG_CLIENT_IDENTITY=false`.
-9. Confirm zero bearer tokens, refresh tokens, authorization codes, PKCE verifiers, or cookies appear in client or server logs, and classify the run as `VERIFIED`, `PARTIAL`, or `FAILED`.
+9. Confirm zero bearer tokens, refresh tokens, authorization codes, PKCE verifiers, or cookies appear in client or server logs, and classify the run as `LIVE_VALIDATED` (`VERIFIED`), `LIVE_VALIDATED_CONDITIONAL` (`PARTIAL`), or `UNSUPPORTED_IN_OBSERVED_TEST` (`FAILED`).
 
 ---
 
@@ -108,4 +109,4 @@ Record one sanitized summary per client validation run (do not commit internal h
 | **Observed `client_id` / `azp`** | `<observed value or n/a>` |
 | **Bounds Checks (`SAS_RAM_MCP_MAX_QUERY_CHARS` / `overload_error`)** | `<PASS / FAIL / SKIPPED>` |
 | **Failures / Gaps** | `<none or sanitized summary>` |
-| **Final Status** | `<VERIFIED / PARTIAL / FAILED>` |
+| **Final Status** | `<LIVE_VALIDATED (VERIFIED) / LIVE_VALIDATED_CONDITIONAL (PARTIAL) / UNSUPPORTED_IN_OBSERVED_TEST (FAILED)>` |

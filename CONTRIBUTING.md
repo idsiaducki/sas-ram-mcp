@@ -65,6 +65,8 @@ Run all required checks locally before opening or updating a pull request:
 git diff --check
 ```
 
+> **Note**: `scripts/generate_openapi_coverage.py --check` requires a verified local copy of `spec/SASRetrievalAgentManager-v1-openapi.yml` bootstrapped per [spec/README.md](spec/README.md). Without it, `pytest` skips OpenAPI-spec contract checks cleanly while `generate_openapi_coverage.py --check` exits with a precondition error.
+
 ## Behavioral Changes
 
 - Add or update unit and contract tests for every behavioral change.

@@ -8,7 +8,7 @@
 - **Applies to**: MCPRAM v1.0
 - **SAS RAM API**: v1
 - **Validated SAS Viya baseline**: 2026.11
-- **Translation synchronized**: 2026-12-01
+- **Translation synchronized**: 2026-12-29
 
 Esta guía muestra cómo conectar **Google Antigravity** con MCPRAM utilizando un servidor `stdio` local (Recorrido A) o un servidor Streamable HTTP remoto compartido (Recorrido B).
 
@@ -80,7 +80,7 @@ Utilice esta opción si su equipo de plataforma realizó el despliegue remoto de
 
 ### Límite de compatibilidad observado para `serverUrl` nativo
 
-El transporte OAuth nativo `serverUrl` de Antigravity **no está soportado** con la arquitectura validada actualmente de SASLogon y RFC 7591 Dynamic Client Registration (DCR). En la validación actual, `serverUrl` nativo recupera los metadados pero no ejecuta DCR, lo que produce `Unauthorized` durante `initialize`.
+El transporte OAuth nativo `serverUrl` de Antigravity **no está soportado** con la arquitectura validada actualmente de SASLogon y RFC 7591 Dynamic Client Registration (DCR). En la validación actual, `serverUrl` nativo recupera los metadatos pero no ejecuta DCR, lo que produce `Unauthorized` durante `initialize`.
 
 Para conectar Google Antigravity a MCPRAM remoto, utilice el puente validado y fijado **`mcp-remote@0.17.1`**.
 

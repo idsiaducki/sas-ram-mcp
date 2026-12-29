@@ -19,7 +19,7 @@ This document defines the measurable security and supply-chain requirements that
 
 | # | Gate | Requirement | Enforcement |
 | --- | --- | --- | --- |
-| 1 | **Lint & Format** | `ruff check .` (including `S` security rules) and `ruff format --check .` pass | Hard fail |
+| 1 | **Lint & Format** | `ruff check .` (general lint rules from `pyproject.toml`) and `ruff format --check .` pass; security-specific `ruff check --select S --ignore S105,S106 src/` runs in the separate `security` CI job (Gate 5) | Hard fail |
 | 2 | **Static Typing** | `mypy src` (`strict = true`) passes with zero errors | Hard fail |
 | 3 | **Unit & Contract Tests** | Offline `pytest` suite passes (including OpenAPI coverage freshness and deployment artifact checks) | Hard fail |
 | 4 | **Secret Scanning** | `gitleaks` finds `0` real secrets across the working tree and full public commit history | Hard fail |

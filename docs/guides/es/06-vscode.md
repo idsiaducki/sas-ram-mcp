@@ -8,7 +8,7 @@
 - **Applies to**: MCPRAM v1.0
 - **SAS RAM API**: v1
 - **Validated SAS Viya baseline**: 2026.11
-- **Translation synchronized**: 2026-12-01
+- **Translation synchronized**: 2026-12-29
 
 Esta guía explica cómo conectar **Visual Studio Code** a un despliegue remoto de MCPRAM (`oauth-proxy`) utilizando MCP remoto nativo con **OAuth Client ID Metadata Documents (CIMD)**.
 
@@ -66,4 +66,4 @@ Ejecute ambas comprobaciones una vez completada la autenticación:
 
 ## Solución de problemas
 
-- Si la autenticación de VS Code se detiene o falla durante el descubrimiento OAuth, consulte [07 — Solución de problemas](07-troubleshooting.md#vs-code-cimd-nativo-no-completa-la-autenticacion) y [TROUBLESHOOTING.md](../../../TROUBLESHOOTING.md).
+- Si la autenticación de VS Code se detiene o falla durante el descubrimiento OAuth, consulte [07 — Solución de problemas](07-troubleshooting.md#vs-code-cimd-nativo-no-completa-la-autenticación) y [TROUBLESHOOTING.md](../../../TROUBLESHOOTING.md).

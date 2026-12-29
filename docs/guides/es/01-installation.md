@@ -8,7 +8,7 @@
 - **Applies to**: MCPRAM v1.0
 - **SAS RAM API**: v1
 - **Validated SAS Viya baseline**: 2026.11
-- **Translation synchronized**: 2026-12-01
+- **Translation synchronized**: 2026-12-29
 
 Esta guía ayuda a un usuario principiante a instalar MCPRAM (`sas-ram-mcp`) en una estación de trabajo y verificar que las herramientas de línea de comandos funcionen antes de configurar credenciales o un cliente MCP.
 
@@ -22,12 +22,14 @@ En términos directos:
 - **MCPRAM** valida esas solicitudes, aplica límites de seguridad, llama a SAS RAM sobre HTTPS y devuelve resultados acotados.
 - De forma predeterminada, MCPRAM expone `16` herramientas de solo lectura y consulta (las herramientas `WRITE` están deshabilitadas de forma predeterminada y las herramientas `DESTRUCTIVE` no se incluyen en la v1.0).
 
+Si prefiere ejecutar la imagen de contenedor inmutable publicada en GHCR con Docker en lugar de instalar Python localmente, consulte [docs/quickstart/01-local-stdio.md](../../quickstart/01-local-stdio.md).
+
 ## 2. Antes de comenzar
 
 Confirme que cuenta con:
 
 - Acceso a una terminal (Linux, macOS o Windows Subsystem for Linux).
-- La URL del repositorio Git (`<MCPRAM_REPOSITORY_URL>`) proporcionada por su equipo de ingeniería, servidor Git interno o canal oficial de distribución.
+- La URL del repositorio Git (`<MCPRAM_REPOSITORY_URL>`, predeterminada pública `https://github.com/idsiaducki/sas-ram-mcp.git`) proporcionada por su equipo de ingeniería, servidor Git interno o canal oficial de distribución.
 - Acceso de red para instalar paquetes Python (o el espejo interno de paquetes Python de su organización).
 - La URL HTTPS de su entorno SAS Viya (`<VIYA_URL>`, ejemplo: `https://viya.example.com`) para la siguiente guía.
 

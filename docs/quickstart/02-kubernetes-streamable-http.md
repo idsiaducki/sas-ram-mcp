@@ -1,6 +1,6 @@
 # MCPRAM Quickstart — Kubernetes Streamable HTTP
 
-Deploy MCPRAM as a shared remote Streamable HTTP server on Kubernetes with FastMCP `OAuthProxy` and SASLogon. For single-user workstation use without Kubernetes, see [01-local-stdio.md](01-local-stdio.md).
+Deploy MCPRAM as a shared remote Streamable HTTP server on Kubernetes with FastMCP `OAuthProxy` and SASLogon. For single-user workstation use without Kubernetes, see [01-local-stdio.md](01-local-stdio.md). For step-by-step multilingual guides, compatibility notes, and full troubleshooting, see [docs/guides/README.md](../guides/README.md), [COMPATIBILITY.md](../../COMPATIBILITY.md), and [TROUBLESHOOTING.md](../../TROUBLESHOOTING.md).
 
 ## Container Distribution (GHCR)
 
@@ -28,6 +28,8 @@ Public MCPRAM container images are distributed via GitHub Container Registry (GH
 
 ## 1. Obtain Source and Set Variables (`RUN ON WORKSTATION / BASTION`)
 
+Clone `main` to get the latest hardened `scripts/install_k8s.py` (with `SASLOGON_CLIENT_VERIFICATION` contract validation); it deploys the same unchanged immutable `v1.0.0` GHCR image built from frozen tag `v1.0.0` (`6ab01a956e80dbfbece3030681744e06f4f6246b`):
+
 ```bash
 git clone https://github.com/idsiaducki/sas-ram-mcp.git && cd sas-ram-mcp
 ```
@@ -42,7 +44,7 @@ export ENABLE_WRITE="false"
 
 | Variable | Requirement | Default | Purpose |
 | --- | --- | --- | --- |
-| `KUBECONFIG` | **REQUIRED** | *(kubectl default)* | Target Kubernetes cluster kubeconfig |
+| `KUBECONFIG` | OPTIONAL | *(kubectl default)* | Target Kubernetes cluster kubeconfig (optional when `kubectl` already has a valid default context) |
 | `NS` | OPTIONAL | `viya` | Approved Kubernetes namespace |
 | `VIYA_HOST` | **REQUIRED** | *(none)* | Target SAS Viya HTTPS FQDN (verified against `sas-httpproxy-root`) |
 | `IMAGE_REF` | **REQUIRED** | *(none)* | Immutable `@sha256:` image reference (64 lowercase hex chars; never `:latest`) |

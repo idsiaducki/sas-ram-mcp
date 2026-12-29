@@ -5,10 +5,10 @@
 - **Canonical source**: No
 - **Canonical file**: [`../en/README.md`](../en/README.md)
 - **Translation key**: `guide-en-home`
-- **Applies to**: MCPRAM v1.0 preparation / current main branch
+- **Applies to**: MCPRAM v1.0
 - **SAS RAM API**: v1
 - **Validated SAS Viya baseline**: 2026.11
-- **Translation synchronized**: 2026-12-01
+- **Translation synchronized**: 2026-12-29
 
 Este guia conduz você do zero, sem conhecimento prévio de MCPRAM, até uma conexão funcional e validada entre um cliente MCP (Model Context Protocol) e o **SAS Retrieval Agent Manager (SAS RAM)** API `v1`.
 
@@ -73,6 +73,7 @@ Implantações HTTP remotas possuem duas URLs separadas com finalidades diferent
 
 ## Documentação de referência relacionada
 
+- [Quickstart `stdio` local](../../quickstart/01-local-stdio.md) e [Quickstart Kubernetes Streamable HTTP](../../quickstart/02-kubernetes-streamable-http.md) — receitas rápidas de uma página prontas para copiar
 - [COMPATIBILITY.md](../../../COMPATIBILITY.md) — matriz de compatibilidade baseada em evidências para clientes, transportes e plataformas Kubernetes
 - [TROUBLESHOOTING.md](../../../TROUBLESHOOTING.md) — referência técnica detalhada de solução de problemas
 - [SECURITY.md](../../../SECURITY.md) — política de relato de vulnerabilidades

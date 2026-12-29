@@ -593,3 +593,17 @@ async def test_origin_only_and_path_suffixed_base_urls_across_auth_modes_and_opt
     ) as client:
         assert (await client.post(mcp_http_path, json={})).status_code == 401
         assert (await client.get(LANDING_PAGE_PATH)).status_code == 404
+
+
+def test_landing_page_displays_v1_0_1_and_public_multilingual_guide_links() -> None:
+    """Landing page renders v1.0.1 badge and links to published en/pt-BR/es guides."""
+    s = _settings(mcp_landing_page_enabled=True)
+    rendered = render_landing_page(s)
+    assert '<span class="badge">v1.0.1</span>' in rendered
+    assert "planned in a separate" not in rendered.lower()
+    for locale in ("en", "pt-BR", "es"):
+        assert f"https://github.com/idsiaducki/sas-ram-mcp/tree/main/docs/guides/{locale}" in (
+            rendered
+        )
+        assert f"<code>docs/guides/{locale}/</code>" in rendered
+    assert "engage.sas.com" not in rendered.lower()

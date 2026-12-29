@@ -1,4 +1,7 @@
-# Child Contour HTTPProxy template for the RECOMMENDED resource-server profile.
+# Child Contour HTTPProxy template for the generic base resource-server profile
+# (alternative for RFC 8414 + DCR-compliant Authorization Servers).
+# For SAS Viya / SASLogon, use the recommended oauth-proxy overlay under
+# deploy/kubernetes/overlays/oauth-proxy/.
 #
 # IMPORTANT:
 # - This is a CHILD HTTPProxy with NO virtualhost and NO TLS section; the parent

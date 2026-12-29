@@ -203,9 +203,10 @@ class Settings(BaseSettings):
         default="resource-server",
         validation_alias="SAS_RAM_MCP_AUTH_MODE",
         description=(
-            "Remote authentication mode for Streamable HTTP: 'resource-server' "
-            "(recommended default; RFC 9728 + direct SASLogon JWT verification) or "
-            "'oauth-proxy' (supported compatibility mode)."
+            "Remote authentication mode for Streamable HTTP: 'oauth-proxy' "
+            "(recommended for SAS Viya / SASLogon; bridges RFC 8414, DCR, and CIMD) or "
+            "'resource-server' (application default; alternative profile for RFC 8414 + "
+            "DCR-compliant Authorization Servers)."
         ),
     )
     mcp_allowed_client_ids: str | None = Field(

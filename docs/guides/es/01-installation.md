@@ -134,7 +134,7 @@ Verifique que los puntos de entrada CLI de MCPRAM estén instalados dentro de `.
 
 **Resultado esperado**:
 
-- `.venv/bin/sas-ram-mcp --version` imprime `sas-ram-mcp 0.1.0` (o la versión instalada actual).
+- `.venv/bin/sas-ram-mcp --version` imprime `sas-ram-mcp 1.0.1` (o la versión instalada actual).
 - `.venv/bin/sas-ram-mcp --help` lista `--transport {stdio,streamable-http}`, `--host`, `--port`, `--path` y `--version`.
 - `.venv/bin/sas-ram-mcp-login --help` lista `--endpoint`, `--client-id`, `--no-browser`, `--status` y `--json`.
 

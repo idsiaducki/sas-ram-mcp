@@ -924,3 +924,13 @@ def test_kustomize_base_and_oauth_proxy_overlay_structure_and_fsgroup_alignment(
     assert dep_patch["spec"]["template"]["spec"]["securityContext"]["fsGroupChangePolicy"] == (
         "OnRootMismatch"
     )
+
+
+def test_base_manifest_comments_distinguish_base_profile_from_oauth_proxy() -> None:
+    """Base Kubernetes manifest comments must not call resource-server recommended for SASLogon."""
+    for rel in ("deployment.yaml", "httpproxy.yaml"):
+        text = (DEPLOY_K8S_BASE_DIR / rel).read_text(encoding="utf-8")
+        lower = text.lower()
+        assert "recommended resource-server profile" not in lower
+        assert "oauth-proxy overlay" in lower
+        assert "generic base resource-server profile" in lower

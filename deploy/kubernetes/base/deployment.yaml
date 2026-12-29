@@ -35,8 +35,9 @@ spec:
             - name: http
               containerPort: 8000
               protocol: TCP
-          # Recommended resource-server profile requires NO signing-key Secret.
-          # The oauth-proxy overlay injects SAS_RAM_MCP_JWT_SIGNING_KEY via secretKeyRef.
+          # Generic base resource-server profile (alternative for RFC 8414 + DCR-compliant AS;
+          # requires NO signing-key Secret). For SAS Viya / SASLogon, use the recommended
+          # oauth-proxy overlay, which injects SAS_RAM_MCP_JWT_SIGNING_KEY via secretKeyRef.
           envFrom:
             - configMapRef:
                 name: sas-ram-mcp-config

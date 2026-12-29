@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sas-ram-mcp"
-version = "0.1.0"
+version = "1.0.1"
 description = "Model Context Protocol (MCP) server for SAS Retrieval Agent Manager (SAS RAM)"
 readme = "README.md"
 license = "Apache-2.0"
@@ -15,7 +15,7 @@ maintainers = [
 ]
 keywords = ["mcp", "fastmcp", "sas", "sas-viya", "retrieval-agent-manager", "rag"]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",

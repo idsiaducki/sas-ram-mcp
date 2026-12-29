@@ -120,8 +120,10 @@ class LandingCatalogue:
 
 
 def _coarse_version_label(version: str) -> str:
-    """Return a coarse major.minor version label without patch/build metadata."""
+    """Return a clean semantic version label without build/prerelease metadata."""
     parts = [part for part in version.strip().split(".") if part]
+    if len(parts) >= 3 and parts[0].isdigit() and parts[1].isdigit() and parts[2].isdigit():
+        return f"v{parts[0]}.{parts[1]}.{parts[2]}"
     if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
         return f"v{parts[0]}.{parts[1]}"
     return "v1.0"
@@ -493,8 +495,15 @@ def render_landing_page(
         "<li><code>SECURITY.md</code> — vulnerability reporting policy</li>"
         "<li><code>docs/tool-catalog.md</code> &amp; <code>docs/threat-model.md</code> — "
         "tool reference and security architecture</li>"
-        "<li>Installation guides (English, Portuguese, Spanish): planned in a separate "
-        "documentation milestone</li>"
+        "<li>Installation guides: "
+        '<a href="https://github.com/idsiaducki/sas-ram-mcp/tree/main/docs/guides/en" '
+        'rel="noopener noreferrer">English</a>, '
+        '<a href="https://github.com/idsiaducki/sas-ram-mcp/tree/main/docs/guides/pt-BR" '
+        'rel="noopener noreferrer">Português (Brasil)</a>, and '
+        '<a href="https://github.com/idsiaducki/sas-ram-mcp/tree/main/docs/guides/es" '
+        'rel="noopener noreferrer">Español</a> '
+        "(<code>docs/guides/en/</code>, <code>docs/guides/pt-BR/</code>, "
+        "<code>docs/guides/es/</code>)</li>"
         "</ul>"
         "</section>"
         "<footer>"

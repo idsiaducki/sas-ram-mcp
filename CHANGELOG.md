@@ -5,9 +5,9 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [Unreleased] (`v1.0.1` Maintenance Release Candidate — Not Yet Published)
 
-Post-`v1.0.0` maintenance, installer, release-workflow, and documentation improvements on `main`. The frozen `v1.0.0` source commit (`6ab01a956e80dbfbece3030681744e06f4f6246b`) and published `v1.0.0` GHCR image are unchanged.
+Post-`v1.0.0` maintenance, installer, release-workflow, version consistency, and documentation improvements prepared on `main` for `v1.0.1`. The frozen `v1.0.0` source commit (`6ab01a956e80dbfbece3030681744e06f4f6246b`) and published `v1.0.0` GHCR image remain unchanged until a `v1.0.1` image is built, reviewed, and published.
 
 ### Added
 
@@ -19,7 +19,11 @@ Post-`v1.0.0` maintenance, installer, release-workflow, and documentation improv
 
 ### Changed
 
-- **Release & installation documentation**: Updated quickstarts, Kubernetes guides (`en`, `pt-BR`, `es`), `README.md`, and `TROUBLESHOOTING.md` with the published `v1.0.0` immutable GHCR image reference, upstream SASLogon vs. FastMCP downstream DCR/CIMD guidance, and `"The application is not authorized to use SAS Logon Manager."` troubleshooting.
+- **Version consistency & landing page maintenance (`1.0.1` preparation)**:
+  - Aligned package metadata (`pyproject.toml`, `src/sas_ram_mcp/__init__.py`), CLI `--version`, and `GET /ram-mcp` landing page badge to `1.0.1` / `v1.0.1` and updated the PyPI development status classifier from `Pre-Alpha` to `Production/Stable`.
+  - Replaced the stale planned-guides notice on `GET /ram-mcp` with direct public GitHub links to `docs/guides/en/`, `docs/guides/pt-BR/`, and `docs/guides/es/`.
+  - Clarified `SAS_RAM_MCP_AUTH_MODE` description (`src/sas_ram_mcp/config.py`) and base Kubernetes manifest comments (`deploy/kubernetes/base/{deployment,httpproxy}.yaml`) so `oauth-proxy` is clearly identified as recommended for SAS Viya / SASLogon and `resource-server` as the generic alternative profile.
+- **Release & installation documentation (Milestones 1–3)**: Reconciled `v1.0.0` release and security evidence, Distroless runtime architecture, Kubernetes OAuth verification and troubleshooting across `en`/`pt-BR`/`es`, client compatibility taxonomy, and `snake_case` observability tool catalog output fields.
 
 ## [1.0.0] - 2026-12-28
 

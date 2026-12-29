@@ -134,7 +134,7 @@ Verifique se os pontos de entrada de linha de comando do MCPRAM estão instalado
 
 **Resultado esperado**:
 
-- `.venv/bin/sas-ram-mcp --version` imprime `sas-ram-mcp 0.1.0` (ou a versão instalada atual).
+- `.venv/bin/sas-ram-mcp --version` imprime `sas-ram-mcp 1.0.1` (ou a versão instalada atual).
 - `.venv/bin/sas-ram-mcp --help` lista `--transport {stdio,streamable-http}`, `--host`, `--port`, `--path` e `--version`.
 - `.venv/bin/sas-ram-mcp-login --help` lista `--endpoint`, `--client-id`, `--no-browser`, `--status` e `--json`.
 

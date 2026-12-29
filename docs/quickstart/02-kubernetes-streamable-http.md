@@ -48,7 +48,7 @@ export ENABLE_WRITE="false"
 | `IMAGE_REF` | **REQUIRED** | *(none)* | Immutable `@sha256:` image reference (64 lowercase hex chars; never `:latest`) |
 | `ENABLE_WRITE` | OPTIONAL | `false` | `false` (`READ_ONLY`, `16` tools) or `true` (`READ_ONLY + WRITE`, `21` tools) |
 | `LANDING_PAGE_ENABLED` | OPTIONAL | `true` | `true` (`/ram-mcp` enabled) or `false` (explicit opt-out) |
-| `SAS_ADMIN_TOKEN` | OPTIONAL *(admin)* | *(unset)* | Ephemeral admin bearer token required **only** with `--register-oauth-client` |
+| `SAS_ADMIN_TOKEN` | OPTIONAL *(admin)* | *(unset)* | Ephemeral admin bearer token used to verify the upstream SASLogon client `sas-ram-mcp` (and register it when `--register-oauth-client` is passed) |
 
 ## 2. Read-Only Dry-Run (`RUN ON WORKSTATION / BASTION`)
 
@@ -58,7 +58,8 @@ Always run the read-only dry-run first. It makes **zero changes** to Kubernetes 
 python3 scripts/install_k8s.py
 ```
 
-- **Success**: Prints the Installation Plan with `Server Dry-Run : PASSED` and `DRY-RUN COMPLETE: No Kubernetes resources were modified.`
+- **Success**: Prints the Installation Plan with `Server Dry-Run : PASSED`, `OAuth Verification : SASLOGON_CLIENT_VERIFICATION=<STATE>`, and `DRY-RUN COMPLETE: No Kubernetes resources were modified.`
+- **Important**: If `SAS_ADMIN_TOKEN` is unset, the installer reports `SASLOGON_CLIENT_VERIFICATION=SKIPPED`. Kubernetes `READY 1/1` does **not** prove upstream OAuth readiness — external MCP authentication may fail until the upstream SASLogon public OAuth client `sas-ram-mcp` is verified or registered.
 - **Failure**: Stops immediately before any mutation. Fix the reported cause and re-run.
 
 ## 3. Apply Installation (`RUN ON WORKSTATION / BASTION`)
@@ -82,10 +83,35 @@ What `--apply` does (preserving existing SAS Viya resources and `/mcp`):
 3. Waits for `deployment/sas-ram-mcp` to report **`READY 1/1`** (`/health/ready` passing).
 4. Backs up `sas-httpproxy-root` (`0600`) and appends `{"name":"sas-ram-mcp"}` to `spec.includes` via JSON `add` patch **only if absent**.
 
+### Upstream SASLogon OAuth Client vs. FastMCP Downstream DCR/CIMD
+
+MCPRAM uses two distinct OAuth layers:
+
+- **Upstream SASLogon client registration** *(one-time per SAS Viya host)*: Public client `sas-ram-mcp` (`allowpublic: true`, `autoapprove: true`, `scope: ["openid"]`, `authorized_grant_types: ["authorization_code", "refresh_token"]`, callback `https://<VIYA_HOST>/sas-ram-mcp/auth/callback`). No manual SAS Environment Manager configuration is required.
+- **FastMCP downstream DCR / CIMD** *(automatic per MCP client)*: MCP clients such as `mcp-remote` (RFC 7591 DCR) or Visual Studio Code (CIMD) register against MCPRAM's `OAuthProxy` — never in SASLogon.
+
+When `SAS_ADMIN_TOKEN` is set, `scripts/install_k8s.py` verifies the upstream `sas-ram-mcp` client via the SASLogon REST API. Registration remains optional and explicit (`--register-oauth-client`), registers only when absent (never overwriting an existing client), and verifies the created client with a subsequent `GET`.
+
+| `SASLOGON_CLIENT_VERIFICATION` | Meaning |
+| --- | --- |
+| `VERIFIED` | Existing upstream `sas-ram-mcp` client passed full contract validation and was preserved. |
+| `SKIPPED` | `SAS_ADMIN_TOKEN` was not set; upstream OAuth client was not verified (Kubernetes `READY 1/1` does not prove OAuth readiness). |
+| `MISSING` | Upstream `sas-ram-mcp` client returned HTTP `404`. Fails closed without `--register-oauth-client`, or plans registration during dry-run with `--register-oauth-client`. |
+| `INVALID` | Existing client failed contract validation (exact mismatched property reported) or SASLogon returned an unexpected response; fails closed before Kubernetes apply. |
+| `REGISTERED` | Missing client was registered with `--apply --register-oauth-client` and passed post-registration `GET` verification. |
+
+Verify the upstream client without mutating Kubernetes or SASLogon:
+
+```bash
+export SAS_ADMIN_TOKEN="<EPHEMERAL_SAS_ADMIN_TOKEN>"
+python3 scripts/install_k8s.py && unset SAS_ADMIN_TOKEN
+```
+
 ### Optional Flags
 
-- **`--register-oauth-client`** *(one-time SAS Viya administrator step)*: Registers the public SASLogon OAuth client `sas-ram-mcp` (`allowpublic: true`, PKCE `S256`) if absent (preserves if already present). Load an ephemeral admin bearer token into `SAS_ADMIN_TOKEN` and unset it immediately afterward:
+- **`--register-oauth-client`** *(one-time SAS Viya administrator step)*: Explicitly registers the public SASLogon OAuth client `sas-ram-mcp` (`allowpublic: true`, PKCE `S256`, callback `https://<VIYA_HOST>/sas-ram-mcp/auth/callback`) if absent and verifies it via `GET` (never overwrites an existing client). Load an ephemeral admin bearer token into `SAS_ADMIN_TOKEN` and unset it immediately afterward:
   ```bash
+  export SAS_ADMIN_TOKEN="<EPHEMERAL_SAS_ADMIN_TOKEN>"
   python3 scripts/install_k8s.py --apply --register-oauth-client && unset SAS_ADMIN_TOKEN
   ```
 - **`--disable-landing-page`**: Disables `GET /ram-mcp` (`HTTP 404`) while keeping `/sas-ram-mcp` active.
@@ -136,5 +162,5 @@ Add this entry to your MCP client configuration (replace `<VIYA_HOST>`):
 | --- | --- | --- |
 | `ImagePullBackOff` on pod | Cluster cannot reach `ghcr.io` or invalid image digest | Confirm cluster egress/registry access to `ghcr.io/idsiaducki/sas-ram-mcp` (or your mirrored registry) and verify the exact `@sha256:` digest; never use `:latest`. |
 | `FQDN mismatch` in dry-run | `KUBECONFIG` points to a different cluster than `VIYA_HOST` | Verify `KUBECONFIG` and `VIYA_HOST` before retrying. |
-| OAuth login fails with unknown client | Public SASLogon client `sas-ram-mcp` not registered | Have a SAS Viya admin run Step 3 once with `SAS_ADMIN_TOKEN` and `--register-oauth-client`. |
+| `"The application is not authorized to use SAS Logon Manager."` or unknown client | Upstream SASLogon public client `sas-ram-mcp` is missing or misconfigured (Kubernetes `READY 1/1` does not validate SASLogon client registration) | Run `scripts/install_k8s.py` with `SAS_ADMIN_TOKEN` to verify; if `MISSING`, run Step 3 once with `--apply --register-oauth-client` and `unset SAS_ADMIN_TOKEN`. |
 | `"Client Not Registered"` in `mcp-remote` | Signing key rotated or OAuth PVC reset | Clear local client cache (`rm -rf ~/.mcp-auth`) and reconnect. |

@@ -236,6 +236,8 @@ kubectl -n "<NAMESPACE>" get pods,pvc -l app.kubernetes.io/name=sas-ram-mcp
 - `deployment "sas-ram-mcp" successfully rolled out`
 - O pod exibe `1/1` `Running` e o PVC `sas-ram-mcp-oauth-state` exibe `Bound`.
 
+O status `READY 1/1` no Kubernetes confirma apenas a saúde do pod e **não** comprova a prontidão do OAuth upstream no SASLogon. Verifique o cliente OAuth público upstream `sas-ram-mcp` no Passo 15 antes de esperar que o login MCP externo funcione.
+
 **Se isso falhar**:
 
 - Inspecione eventos com `kubectl -n "<NAMESPACE>" describe pod -l app.kubernetes.io/name=sas-ram-mcp` e logs com `kubectl -n "<NAMESPACE>" logs deployment/sas-ram-mcp`. Consulte [07 — Solução de problemas](07-troubleshooting.md).
@@ -273,6 +275,32 @@ curl --fail --silent --show-error \
 **Se isso falhar**:
 
 - Verifique as regras de reescrita do ingress para `/.well-known/oauth-authorization-server/sas-ram-mcp`.
+
+### Cliente OAuth Upstream no SASLogon vs. DCR/CIMD Downstream no FastMCP
+
+Mantenha as duas camadas OAuth distintas:
+
+- **Registro de cliente upstream no SASLogon**: o cliente público `sas-ram-mcp` deve existir no SASLogon com o callback `https://<VIYA_HOST>/sas-ram-mcp/auth/callback` (`allowpublic: true`, `autoapprove: true`, `scope: ["openid"]`, `authorized_grant_types: ["authorization_code", "refresh_token"]`). Nenhuma configuração manual no SAS Environment Manager é necessária.
+- **DCR / CIMD downstream no FastMCP**: clientes MCP (como `mcp-remote` via DCR ou Visual Studio Code via CIMD) registram-se no `OAuthProxy` do MCPRAM, nunca diretamente no SASLogon.
+
+Use `scripts/install_k8s.py` com um `SAS_ADMIN_TOKEN` autorizado para verificar o cliente upstream (somente leitura) ou registrá-lo explicitamente caso ausente com `--register-oauth-client` (que nunca sobrescreve um cliente existente e valida o cliente criado por meio de um `GET` subsequente):
+
+```bash
+export SAS_ADMIN_TOKEN="<EPHEMERAL_SAS_ADMIN_TOKEN>"
+python3 scripts/install_k8s.py
+# If SASLOGON_CLIENT_VERIFICATION=MISSING, register explicitly:
+python3 scripts/install_k8s.py --apply --register-oauth-client && unset SAS_ADMIN_TOKEN
+```
+
+Reconheça os estados de `SASLOGON_CLIENT_VERIFICATION` do instalador:
+
+- `VERIFIED`: o cliente `sas-ram-mcp` existente corresponde ao contrato completo e é preservado.
+- `SKIPPED`: `SAS_ADMIN_TOKEN` não foi fornecido; a prontidão OAuth upstream não foi verificada.
+- `MISSING`: o cliente retornou HTTP `404`; falha fechada a menos que `--register-oauth-client` seja informado.
+- `INVALID`: o cliente existente falhou na validação de contrato (propriedade divergente informada) ou retornou status HTTP inesperado; falha fechada antes da aplicação.
+- `REGISTERED`: o cliente ausente foi criado com `--apply --register-oauth-client` e verificado via `GET`.
+
+Se o login no navegador falhar com `"The application is not authorized to use SAS Logon Manager."` enquanto o pod está `READY 1/1`, o cliente SASLogon upstream `sas-ram-mcp` está ausente ou mal configurado; execute o comando de verificação acima para diagnosticar e corrigir.
 
 ## 16. Validar `/ram-mcp` (se habilitado)
 

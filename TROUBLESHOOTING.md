@@ -75,6 +75,32 @@ Clearing `~/.mcp-auth` forces a clean Dynamic Client Registration (`POST /regist
 - Confirm `SAS_RAM_MCP_BASE_URL` matches the exact public HTTPS URL (for example, `https://mcp.example.invalid<mcp-path>`).
 - Confirm your Ingress / reverse proxy rewrites `<mcp-path>/auth/callback` to `/auth/callback` on the `sas-ram-mcp` service.
 
+## 6a. `"The application is not authorized to use SAS Logon Manager."`
+
+**Symptom**: Browser OAuth sign-in displays `"The application is not authorized to use SAS Logon Manager."` even though Kubernetes reports `READY 1/1` and `/ram-mcp` or `.well-known` metadata endpoints return HTTP `200`.
+
+**Cause**: Kubernetes `READY 1/1` validates container health only — it does **not** prove upstream SASLogon OAuth client registration. The upstream public SASLogon client `sas-ram-mcp` is missing (HTTP `404`) or does not match the required contract (`allowpublic: true`, `autoapprove: true`, `scope: ["openid"]`, `authorized_grant_types: ["authorization_code", "refresh_token"]`, `redirect_uri: ["https://<VIYA_HOST>/sas-ram-mcp/auth/callback"]`).
+
+> Keep the two OAuth layers distinct: **upstream SASLogon client registration** registers `sas-ram-mcp` in SASLogon once per Viya host, whereas **FastMCP downstream DCR / CIMD** handles individual MCP clients (such as `mcp-remote` or VS Code) against MCPRAM's `OAuthProxy`.
+
+**Resolution** *(no manual SAS Environment Manager configuration required)*:
+
+1. Run a read-only verification with an authorized `SAS_ADMIN_TOKEN`:
+   ```bash
+   export SAS_ADMIN_TOKEN="<EPHEMERAL_SAS_ADMIN_TOKEN>"
+   python3 scripts/install_k8s.py
+   ```
+2. Check the reported `SASLOGON_CLIENT_VERIFICATION` state:
+   - `VERIFIED`: Upstream client matches the contract and is preserved.
+   - `SKIPPED`: `SAS_ADMIN_TOKEN` was absent; upstream client was not checked.
+   - `MISSING`: Client does not exist in SASLogon (`HTTP 404`). Register it explicitly:
+     ```bash
+     python3 scripts/install_k8s.py --apply --register-oauth-client && unset SAS_ADMIN_TOKEN
+     ```
+   - `INVALID`: Existing client failed contract validation (the installer reports the exact mismatched property and never overwrites existing clients). Correct the client in SASLogon and re-run.
+   - `REGISTERED`: Missing client was created and verified via a subsequent `GET`.
+3. Immediately `unset SAS_ADMIN_TOKEN` after verification or registration, then reconnect your MCP client.
+
 ## 7. VS Code Native CIMD Fails
 
 **Symptom**: Visual Studio Code native remote MCP fails during OAuth discovery or client metadata validation.

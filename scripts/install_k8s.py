@@ -50,6 +50,14 @@ ROOT_HTTPPROXY_NAME = "sas-httpproxy-root"
 MCPRAM_RESOURCE_NAME = "sas-ram-mcp"
 MCPRAM_SECRET_NAME = "sas-ram-mcp-secrets"
 OAUTH_CLIENT_ID = "sas-ram-mcp"
+REQUIRED_OAUTH_SCOPE = "openid"
+REQUIRED_OAUTH_GRANT_TYPES = ("authorization_code", "refresh_token")
+
+OAUTH_STATE_VERIFIED = "VERIFIED"
+OAUTH_STATE_SKIPPED = "SKIPPED"
+OAUTH_STATE_MISSING = "MISSING"
+OAUTH_STATE_INVALID = "INVALID"
+OAUTH_STATE_REGISTERED = "REGISTERED"
 
 HOSTNAME_RE = re.compile(
     r"^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
@@ -223,64 +231,267 @@ def check_root_httpproxy(
     return (MCPRAM_RESOURCE_NAME in includes), includes
 
 
+def _normalize_string_list(value: Any) -> list[str] | None:
+    """Safely normalize SASLogon list or string-serialized list fields.
+
+    Accepts:
+    - JSON arrays of non-empty strings (e.g. ``["openid"]``)
+    - JSON-encoded list strings (e.g. ``'["openid"]'``)
+    - Bracketed list strings from Java/Python serialization
+      (e.g. ``"[https://viya.example.com/sas-ram-mcp/auth/callback]"`` or
+      ``"['refresh_token', 'authorization_code']"``)
+    - Plain single or comma/whitespace-delimited strings (e.g. ``"openid"``)
+
+    Returns ``None`` for malformed, empty, or ambiguous values.
+    """
+    if isinstance(value, list):
+        if not value:
+            return None
+        items: list[str] = []
+        for elem in value:
+            if not isinstance(elem, str):
+                return None
+            cleaned = elem.strip()
+            if not cleaned:
+                return None
+            items.append(cleaned)
+        return items
+
+    if not isinstance(value, str):
+        return None
+
+    raw = value.strip()
+    if not raw:
+        return None
+
+    if raw.startswith("[") and raw.endswith("]"):
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, list):
+            return _normalize_string_list(parsed)
+
+        inner = raw[1:-1].strip()
+        if not inner:
+            return None
+        items = []
+        for part in inner.split(","):
+            token = part.strip()
+            if not token:
+                return None
+            if len(token) >= 2 and token[0] == token[-1] and token[0] in {"'", '"'}:
+                token = token[1:-1].strip()
+            elif token[0] in {"'", '"'} or token[-1] in {"'", '"'}:
+                return None
+            if not token or any(ch in token for ch in ("[", "]", "'", '"')):
+                return None
+            items.append(token)
+        return items
+
+    if "[" in raw or "]" in raw:
+        return None
+
+    parts = raw.split(",") if "," in raw else raw.split()
+    items = []
+    for part in parts:
+        token = part.strip()
+        if not token or any(ch in token for ch in ("'", '"', "[", "]")):
+            return None
+        items.append(token)
+    return items or None
+
+
+def _normalize_bool_field(value: Any, *, allow_singleton_list: bool = False) -> bool | None:
+    """Safely normalize SASLogon boolean fields without accepting ambiguous values."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        cleaned = value.strip()
+        lowered = cleaned.lower()
+        if lowered == "true":
+            return True
+        if lowered == "false":
+            return False
+        if allow_singleton_list and cleaned.startswith("[") and cleaned.endswith("]"):
+            items = _normalize_string_list(cleaned)
+            if items is not None and len(items) == 1:
+                return _normalize_bool_field(items[0], allow_singleton_list=False)
+        return None
+    if allow_singleton_list and isinstance(value, list):
+        if len(value) == 1:
+            return _normalize_bool_field(value[0], allow_singleton_list=False)
+        return None
+    return None
+
+
+def _expected_redirect_uri(viya_host: str) -> str:
+    return f"https://{viya_host}/sas-ram-mcp/auth/callback"
+
+
+def validate_oauth_client_contract(payload: Any, viya_host: str) -> None:
+    """Validate a SASLogon OAuth client JSON object against the MCPRAM contract.
+
+    Fails closed with the exact mismatched property name(s). Never exposes tokens.
+    """
+    if not isinstance(payload, dict):
+        raise InstallError(
+            f"SASLOGON_CLIENT_VERIFICATION={OAUTH_STATE_INVALID}: "
+            f"SASLogon OAuth client '{OAUTH_CLIENT_ID}' response is not a JSON object."
+        )
+
+    errors: list[str] = []
+
+    client_id = payload.get("client_id")
+    if not isinstance(client_id, str) or client_id != OAUTH_CLIENT_ID:
+        errors.append(f"client_id (expected {OAUTH_CLIENT_ID!r})")
+
+    allowpublic = _normalize_bool_field(payload.get("allowpublic"), allow_singleton_list=False)
+    if allowpublic is not True:
+        errors.append("allowpublic (expected true)")
+
+    autoapprove = _normalize_bool_field(payload.get("autoapprove"), allow_singleton_list=True)
+    if autoapprove is not True:
+        errors.append("autoapprove (expected true)")
+
+    scopes = _normalize_string_list(payload.get("scope"))
+    if scopes is None:
+        errors.append(f"scope (malformed or missing; expected {REQUIRED_OAUTH_SCOPE!r})")
+    elif REQUIRED_OAUTH_SCOPE not in scopes:
+        errors.append(f"scope (missing required {REQUIRED_OAUTH_SCOPE!r})")
+
+    grant_types = _normalize_string_list(payload.get("authorized_grant_types"))
+    if grant_types is None:
+        errors.append(
+            "authorized_grant_types (malformed or missing; expected "
+            "'authorization_code' and 'refresh_token')"
+        )
+    else:
+        for required_grant in REQUIRED_OAUTH_GRANT_TYPES:
+            if required_grant not in grant_types:
+                errors.append(f"authorized_grant_types (missing required {required_grant!r})")
+
+    expected_redirect = _expected_redirect_uri(viya_host)
+    redirect_uris = _normalize_string_list(payload.get("redirect_uri"))
+    if redirect_uris is None:
+        errors.append(f"redirect_uri (malformed or missing; expected {expected_redirect!r})")
+    elif set(redirect_uris) != {expected_redirect}:
+        errors.append(
+            f"redirect_uri (must match {expected_redirect!r} exclusively; "
+            "received value does not match)"
+        )
+
+    if errors:
+        raise InstallError(
+            f"SASLOGON_CLIENT_VERIFICATION={OAUTH_STATE_INVALID}: "
+            f"SASLogon OAuth client '{OAUTH_CLIENT_ID}' failed contract validation: "
+            f"{'; '.join(errors)}. Existing clients are never overwritten automatically; "
+            "correct the client in SASLogon and re-run."
+        )
+
+
+def _validate_admin_token(admin_token: str | None) -> str | None:
+    """Validate optional SAS_ADMIN_TOKEN without modifying or logging its value.
+
+    - Missing, empty, or whitespace-only values are treated as absent (``None``).
+    - Tokens with leading/trailing (or embedded) whitespace are rejected fail-closed.
+    """
+    if admin_token is None or not admin_token or not admin_token.strip():
+        return None
+    if admin_token != admin_token.strip():
+        raise InstallError(
+            "Malformed SAS_ADMIN_TOKEN: token must not contain leading or trailing whitespace."
+        )
+    if any(ch.isspace() for ch in admin_token):
+        raise InstallError("Malformed SAS_ADMIN_TOKEN: token must not contain whitespace.")
+    return admin_token
+
+
 def check_oauth_client(
     cfg: InstallConfig,
     admin_token: str | None,
     http_req: HttpRequester,
-) -> tuple[str, bool]:
+) -> tuple[str, str, bool]:
     """Read-only check of SASLogon public OAuth client via official REST API.
 
-    Returns ``(status_message, needs_registration)``. Never mutates SASLogon.
+    Returns ``(verification_state, status_message, needs_registration)``.
+    Never mutates SASLogon.
     """
-    if not admin_token:
+    token = _validate_admin_token(admin_token)
+    if token is None:
         if cfg.register_oauth_client:
             raise InstallError(
                 "SAS_ADMIN_TOKEN environment variable is required with --register-oauth-client."
             )
         return (
-            "SKIPPED (no SAS_ADMIN_TOKEN; verify/register public client 'sas-ram-mcp' as admin)",
+            OAUTH_STATE_SKIPPED,
+            "SKIPPED (no SAS_ADMIN_TOKEN; upstream OAuth client not verified)",
             False,
         )
 
     client_url = f"https://{cfg.viya_host}/SASLogon/oauth/clients/{OAUTH_CLIENT_ID}"
     headers = {
-        "Authorization": f"Bearer {admin_token}",
+        "Authorization": f"Bearer {token}",
         "Accept": "application/json",
     }
     res = http_req("GET", client_url, headers, None)
     if res.status == 200:
-        return ("EXISTS (preserved; existing OAuth client is never overwritten)", False)
+        try:
+            payload = json.loads(res.body)
+        except json.JSONDecodeError as exc:
+            raise InstallError(
+                f"SASLOGON_CLIENT_VERIFICATION={OAUTH_STATE_INVALID}: "
+                f"SASLogon returned invalid JSON for OAuth client '{OAUTH_CLIENT_ID}'."
+            ) from exc
+        validate_oauth_client_contract(payload, cfg.viya_host)
+        return (
+            OAUTH_STATE_VERIFIED,
+            "VERIFIED (existing public client 'sas-ram-mcp' matches contract; preserved)",
+            False,
+        )
     if res.status != 404:
         raise InstallError(
+            f"SASLOGON_CLIENT_VERIFICATION={OAUTH_STATE_INVALID}: "
             f"Failed to check SASLogon OAuth client '{OAUTH_CLIENT_ID}' (HTTP {res.status})."
         )
 
     if not cfg.register_oauth_client:
         raise InstallError(
+            f"SASLOGON_CLIENT_VERIFICATION={OAUTH_STATE_MISSING}: "
             f"Public SASLogon OAuth client '{OAUTH_CLIENT_ID}' does not exist (HTTP 404). "
-            "Register it as a SAS Viya admin or re-run with --apply --register-oauth-client."
+            "Register it as a SAS Viya admin or re-run with --apply --register-oauth-client "
+            "using SAS_ADMIN_TOKEN."
         )
-    return ("MISSING (will register public client 'sas-ram-mcp' on --apply)", True)
+    return (
+        OAUTH_STATE_MISSING,
+        "MISSING (will register public client 'sas-ram-mcp' on --apply)",
+        True,
+    )
 
 
 def register_oauth_client(
     cfg: InstallConfig,
     admin_token: str,
     http_req: HttpRequester,
-) -> str:
-    """Register public SASLogon OAuth client via official REST API after dry-run passes."""
+) -> tuple[str, str]:
+    """Register public SASLogon OAuth client via official REST API and verify via GET."""
+    token = _validate_admin_token(admin_token)
+    if token is None:
+        raise InstallError(
+            "SAS_ADMIN_TOKEN environment variable is required with --register-oauth-client."
+        )
     payload = json.dumps(
         {
             "client_id": OAUTH_CLIENT_ID,
             "allowpublic": True,
             "autoapprove": True,
-            "scope": ["openid"],
-            "authorized_grant_types": ["authorization_code", "refresh_token"],
-            "redirect_uri": [f"https://{cfg.viya_host}/sas-ram-mcp/auth/callback"],
+            "scope": [REQUIRED_OAUTH_SCOPE],
+            "authorized_grant_types": list(REQUIRED_OAUTH_GRANT_TYPES),
+            "redirect_uri": [_expected_redirect_uri(cfg.viya_host)],
         }
     ).encode("utf-8")
     post_headers = {
-        "Authorization": f"Bearer {admin_token}",
+        "Authorization": f"Bearer {token}",
         "Accept": "application/json",
         "Content-Type": "application/json",
     }
@@ -292,10 +503,48 @@ def register_oauth_client(
     )
     if post_res.status not in {200, 201}:
         raise InstallError(
+            f"SASLOGON_CLIENT_VERIFICATION={OAUTH_STATE_INVALID}: "
             f"Failed to register SASLogon OAuth client '{OAUTH_CLIENT_ID}' "
             f"(HTTP {post_res.status})."
         )
-    return "REGISTERED (public client 'sas-ram-mcp' created via SASLogon REST API)"
+    try:
+        post_payload = json.loads(post_res.body)
+    except json.JSONDecodeError as exc:
+        raise InstallError(
+            f"SASLOGON_CLIENT_VERIFICATION={OAUTH_STATE_INVALID}: "
+            f"SASLogon registration response for '{OAUTH_CLIENT_ID}' is not valid JSON."
+        ) from exc
+    if not isinstance(post_payload, dict) or post_payload.get("client_id") != OAUTH_CLIENT_ID:
+        raise InstallError(
+            f"SASLOGON_CLIENT_VERIFICATION={OAUTH_STATE_INVALID}: "
+            f"SASLogon registration response missing expected client_id {OAUTH_CLIENT_ID!r}."
+        )
+
+    # Perform subsequent GET to verify the complete OAuth client contract
+    verify_headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json",
+    }
+    verify_url = f"https://{cfg.viya_host}/SASLogon/oauth/clients/{OAUTH_CLIENT_ID}"
+    get_res = http_req("GET", verify_url, verify_headers, None)
+    if get_res.status != 200:
+        raise InstallError(
+            f"SASLOGON_CLIENT_VERIFICATION={OAUTH_STATE_INVALID}: "
+            f"Post-registration verification GET for '{OAUTH_CLIENT_ID}' failed "
+            f"(HTTP {get_res.status})."
+        )
+    try:
+        get_payload = json.loads(get_res.body)
+    except json.JSONDecodeError as exc:
+        raise InstallError(
+            f"SASLOGON_CLIENT_VERIFICATION={OAUTH_STATE_INVALID}: "
+            f"Post-registration verification GET for '{OAUTH_CLIENT_ID}' returned invalid JSON."
+        ) from exc
+    validate_oauth_client_contract(get_payload, cfg.viya_host)
+    return (
+        OAUTH_STATE_REGISTERED,
+        "REGISTERED (public client 'sas-ram-mcp' created and verified via SASLogon REST API)",
+    )
 
 
 def render_manifests(cfg: InstallConfig, oidc_issuer: str, run_cmd: CommandRunner) -> str:
@@ -356,6 +605,7 @@ def run_install(
 ) -> dict[str, Any]:
     """Execute preflight, dry-run, and (only when ``cfg.apply=True``) Kubernetes apply."""
     validate_config(cfg)
+    validated_admin_token = _validate_admin_token(admin_token)
 
     already_included, existing_includes = check_root_httpproxy(
         cfg.namespace, cfg.viya_host, run_cmd
@@ -367,7 +617,9 @@ def run_install(
     )
     secret_exists = bool(secret_res.stdout.strip())
 
-    oauth_status, needs_oauth_reg = check_oauth_client(cfg, admin_token, http_req)
+    oauth_state, oauth_status, needs_oauth_reg = check_oauth_client(
+        cfg, validated_admin_token, http_req
+    )
     rendered = render_manifests(cfg, oidc_issuer, run_cmd)
     cfg.rendered_output.write_text(rendered, encoding="utf-8")
     cfg.rendered_output.chmod(0o600)
@@ -393,6 +645,7 @@ def run_install(
         "image_ref": cfg.image_ref,
         "oidc_issuer": oidc_issuer,
         "secret_exists": secret_exists,
+        "oauth_client_verification": oauth_state,
         "oauth_client_status": oauth_status,
         "root_proxy_already_included": already_included,
         "root_proxy_existing_includes": existing_includes,
@@ -411,8 +664,19 @@ def run_install(
     print(f"  Image (verified)   : {cfg.image_ref}", file=out)
     print(f"  JWT Signing Secret : {secret_status}", file=out)
     print(f"  SASLogon Client    : {oauth_status}", file=out)
+    print(f"  OAuth Verification : SASLOGON_CLIENT_VERIFICATION={oauth_state}", file=out)
     print(f"  Root HTTPProxy     : {proxy_status}", file=out)
     print("  Server Dry-Run     : PASSED", file=out)
+
+    if oauth_state == OAUTH_STATE_SKIPPED:
+        print(
+            "\nWARNING: SASLOGON_CLIENT_VERIFICATION=SKIPPED (SAS_ADMIN_TOKEN not set).\n"
+            "  Kubernetes READY 1/1 does not validate upstream SASLogon OAuth client "
+            "registration.\n"
+            f"  External MCP authentication may fail until public client '{OAUTH_CLIENT_ID}' "
+            "is verified or registered.",
+            file=out,
+        )
 
     if not cfg.apply:
         print(
@@ -422,8 +686,9 @@ def run_install(
         )
         return plan
 
-    if needs_oauth_reg and admin_token:
-        oauth_status = register_oauth_client(cfg, admin_token, http_req)
+    if needs_oauth_reg and validated_admin_token:
+        oauth_state, oauth_status = register_oauth_client(cfg, validated_admin_token, http_req)
+        plan["oauth_client_verification"] = oauth_state
         plan["oauth_client_status"] = oauth_status
 
     if not secret_exists:
@@ -485,9 +750,16 @@ def run_install(
     plan["applied"] = True
     print(
         f"\nINSTALL COMPLETE: Deployment '{MCPRAM_RESOURCE_NAME}' is Ready "
-        f"in namespace '{cfg.namespace}'.",
+        f"in namespace '{cfg.namespace}' (SASLOGON_CLIENT_VERIFICATION={oauth_state}).",
         file=out,
     )
+    if oauth_state == OAUTH_STATE_SKIPPED:
+        print(
+            "NOTE: Kubernetes readiness does not verify upstream SASLogon OAuth client "
+            f"registration. External MCP authentication may fail until public client "
+            f"'{OAUTH_CLIENT_ID}' is verified with SAS_ADMIN_TOKEN.",
+            file=out,
+        )
     return plan
 
 
@@ -566,7 +838,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             register_oauth_client=bool(args.register_oauth_client),
             rendered_output=args.output,
         )
-        admin_token = os.environ.get("SAS_ADMIN_TOKEN") or None
+        admin_token = os.environ.get("SAS_ADMIN_TOKEN")
         run_install(cfg, admin_token=admin_token)
     except InstallError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

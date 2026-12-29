@@ -92,6 +92,8 @@ For remote deployment against SAS Viya / SASLogon (`oauth-proxy` at `/sas-ram-mc
 - [docs/architecture.md](docs/architecture.md) — transport boundaries, token isolation, and persistent OAuth state
 - [deploy/kubernetes/overlays/oauth-proxy/README.md](deploy/kubernetes/overlays/oauth-proxy/README.md) — generic Kubernetes `oauth-proxy` overlay
 
+Note that Kubernetes `READY 1/1` does not prove upstream OAuth readiness: the upstream SASLogon public client `sas-ram-mcp` (callback `https://<VIYA_HOST>/sas-ram-mcp/auth/callback`) must exist separately from FastMCP downstream DCR/CIMD. Run `scripts/install_k8s.py` with `SAS_ADMIN_TOKEN` to verify it (and optionally `--apply --register-oauth-client` to register if missing) without manual SAS Environment Manager configuration.
+
 ## Configuration
 
 Configuration is loaded from environment variables (see [`.env.example`](.env.example)). Never commit credentials, `.env` files, or signing keys.

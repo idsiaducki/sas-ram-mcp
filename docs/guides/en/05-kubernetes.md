@@ -234,6 +234,8 @@ kubectl -n "<NAMESPACE>" get pods,pvc -l app.kubernetes.io/name=sas-ram-mcp
 - `deployment "sas-ram-mcp" successfully rolled out`
 - Pod shows `1/1` `Running` and PVC `sas-ram-mcp-oauth-state` shows `Bound`.
 
+Kubernetes `READY 1/1` confirms pod health only and does **not** prove upstream SASLogon OAuth readiness. Verify the upstream public OAuth client `sas-ram-mcp` in Step 15 before expecting external MCP sign-in to succeed.
+
 **If this fails**:
 
 - Inspect events with `kubectl -n "<NAMESPACE>" describe pod -l app.kubernetes.io/name=sas-ram-mcp` and logs with `kubectl -n "<NAMESPACE>" logs deployment/sas-ram-mcp`. See [07 — Troubleshooting](07-troubleshooting.md).
@@ -271,6 +273,32 @@ curl --fail --silent --show-error \
 **If this fails**:
 
 - Check your ingress rewrite rules for `/.well-known/oauth-authorization-server/sas-ram-mcp`.
+
+### Upstream SASLogon OAuth Client vs. FastMCP Downstream DCR/CIMD
+
+Keep the two OAuth layers distinct:
+
+- **Upstream SASLogon client registration**: Public client `sas-ram-mcp` must exist in SASLogon with callback `https://<VIYA_HOST>/sas-ram-mcp/auth/callback` (`allowpublic: true`, `autoapprove: true`, `scope: ["openid"]`, `authorized_grant_types: ["authorization_code", "refresh_token"]`). No manual SAS Environment Manager configuration is required.
+- **FastMCP downstream DCR / CIMD**: MCP clients (such as `mcp-remote` via DCR or Visual Studio Code via CIMD) register against MCPRAM's `OAuthProxy`, never directly in SASLogon.
+
+Use `scripts/install_k8s.py` with an authorized `SAS_ADMIN_TOKEN` to verify the upstream client (read-only) or explicitly register it if missing via `--register-oauth-client` (which never overwrites an existing client and verifies the created client via a subsequent `GET`):
+
+```bash
+export SAS_ADMIN_TOKEN="<EPHEMERAL_SAS_ADMIN_TOKEN>"
+python3 scripts/install_k8s.py
+# If SASLOGON_CLIENT_VERIFICATION=MISSING, register explicitly:
+python3 scripts/install_k8s.py --apply --register-oauth-client && unset SAS_ADMIN_TOKEN
+```
+
+Recognize the installer's `SASLOGON_CLIENT_VERIFICATION` states:
+
+- `VERIFIED`: Existing `sas-ram-mcp` client matches the full contract and is preserved.
+- `SKIPPED`: `SAS_ADMIN_TOKEN` was not provided; upstream OAuth readiness was not verified.
+- `MISSING`: Client returned HTTP `404`; fails closed unless `--register-oauth-client` is passed.
+- `INVALID`: Existing client failed contract validation (mismatched property reported) or returned an unexpected HTTP status; fails closed before apply.
+- `REGISTERED`: Missing client was created with `--apply --register-oauth-client` and verified by `GET`.
+
+If browser sign-in fails with `"The application is not authorized to use SAS Logon Manager."` while the pod is `READY 1/1`, the upstream SASLogon client `sas-ram-mcp` is missing or misconfigured; run the verification command above to diagnose and resolve it.
 
 ## 16. Validate `/ram-mcp` (If Enabled)
 

@@ -76,4 +76,8 @@ MCPRAM engineering may retain a pinned local copy of `spec/SASRetrievalAgentMana
 - **`PUBLIC_KEEP`**: `spec/README.md`, `spec/SASRetrievalAgentManager-v1-openapi.yml.sha256`
 - **`PUBLIC_EXCLUDE`**: `spec/SASRetrievalAgentManager-v1-openapi.yml`
 
-In a public checkout where the OpenAPI YAML is not bootstrapped, unit tests under `tests/unit/` run without the specification, while contract tests and `scripts/generate_openapi_coverage.py` require a verified local copy of the specification and fail explicitly with a clear precondition message rather than silently passing or skipping.
+In a public checkout where `spec/SASRetrievalAgentManager-v1-openapi.yml` is not bootstrapped locally:
+
+- **Unit tests (`tests/unit/`)** run without the specification.
+- **`pytest` contract tests (`tests/contract/`)** verify checksum/documentation presence and skip OpenAPI-spec assertions cleanly (`pytest.skip(...)` in `tests/contract/test_openapi_spec.py`) when the local YAML is absent.
+- **OpenAPI coverage generator (`scripts/generate_openapi_coverage.py`)** requires a verified local copy of `spec/SASRetrievalAgentManager-v1-openapi.yml` and fails explicitly with a clear precondition message when unavailable.

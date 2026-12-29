@@ -33,7 +33,7 @@ See [COMPATIBILITY.md](../COMPATIBILITY.md) for evidence classifications across 
 ### `resource-server` (RFC 8414 + DCR-Compliant Authorization Servers)
 
 - Zero Kubernetes `Secret`s required and no persistent `OAuthProxy` PVC required.
-- Routes only `/sas-ram-mcp` and `/.well-known/oauth-protected-resource/sas-ram-mcp`.
+- Routes `/sas-ram-mcp`, `/.well-known/oauth-protected-resource/sas-ram-mcp`, and `/ram-mcp` (informational HTML landing page, enabled by default via `SAS_RAM_MCP_LANDING_PAGE_ENABLED=true`). Leaves `/mcp` untouched.
 - **Temporary Issuer-Trust Compatibility Mode**: When `SAS_RAM_MCP_ALLOWED_CLIENT_IDS` is unset, `resource-server` validates `RS256` JWKS signature, exact `iss`, `exp`, `nbf`, and `sub` while logging a startup warning. During bounded onboarding, operators may temporarily enable `SAS_RAM_MCP_LOG_CLIENT_IDENTITY=true` to observe verified `(client_id, azp)` pairs (zero tokens, JWTs, or `sub` logged).
 - **Hardened Production Allowlist Transition**: Immediately after observing verified client IDs, populate `SAS_RAM_MCP_ALLOWED_CLIENT_IDS=<observed-client-ids>` and reset `SAS_RAM_MCP_LOG_CLIENT_IDENTITY=false`.
 - Base manifests: [`deploy/kubernetes/README.md`](../deploy/kubernetes/README.md).
@@ -65,18 +65,19 @@ Do not invent unverified client IDs and never commit secrets, tokens, or real ho
 
 - `oauth-proxy` persistence mounts a `ReadWriteOnce` (`1Gi`) PVC (`sas-ram-mcp-oauth-state`) at `/var/lib/sas-ram-mcp` while keeping `/tmp` on `emptyDir` (`64Mi`) and `readOnlyRootFilesystem: true`.
 - Use a Kubernetes RWO filesystem-backed StorageClass with atomic rename/fsync semantics appropriate for FastMCP `FileTreeStore`.
-- Generic manifests omit `storageClassName` and fixed `runAsUser`/`runAsGroup`/`fsGroup` values for portability across Kubernetes distributions. Operators should explicitly materialize an approved `StorageClass` and, on clusters where volumes mount root-owned without automatic group assignment, an environment-specific `fsGroup` overlay.
-- OpenShift `restricted`/`restricted-v2` SCC arbitrary-UID admission is compatible by design, but live OpenShift validation remains pending (see [docs/container-and-kubernetes.md](container-and-kubernetes.md)).
+- The base manifests (`deploy/kubernetes/base/`) omit `storageClassName` and fixed `runAsUser`/`runAsGroup`/`fsGroup` values (`fsGroup`-neutral), whereas the `oauth-proxy` overlay (`deploy/kubernetes/overlays/oauth-proxy/deployment-patch.yaml`) explicitly sets `fsGroup: 10001` and `fsGroupChangePolicy: OnRootMismatch` to make the `ReadWriteOnce` OAuth state PVC writable in standard Kubernetes deployments. Operators should explicitly materialize an approved `StorageClass` and, in OpenShift `restricted`/`restricted-v2` SCC environments where the namespace's allocated `fsGroup` range excludes `10001`, adapt or remove fixed `fsGroup: 10001` in an environment overlay (never disable security controls or grant permissive SCCs).
+- OpenShift `restricted`/`restricted-v2` SCC compatibility is design-only and **not** equivalent to live validation (`LIVE-VALIDATION-PENDING`; see [docs/container-and-kubernetes.md](container-and-kubernetes.md)).
 - Do **not** enable automated backups or snapshots on the OAuth-state PVC.
 
 ---
 
 ## Routing / OAuth Paths
 
-When serving on a shared host under `/sas-ram-mcp`:
+When serving on a shared host under `/sas-ram-mcp`, preserve existing root `HTTPProxy` `spec.includes` entries and never overwrite or interfere with `/mcp`:
 
-- `/sas-ram-mcp` (no rewrite): Streamable HTTP MCP endpoint.
-- `/ram-mcp` (no rewrite, optional): Static HTML browser landing page (returns `404` when `SAS_RAM_MCP_LANDING_PAGE_ENABLED=false`; never an MCP protocol endpoint; leaves `/mcp` untouched).
+- `/sas-ram-mcp` (no rewrite): MCPRAM Streamable HTTP MCP protocol endpoint.
+- `/ram-mcp` (no rewrite): MCPRAM informational HTML-only browser landing page (enabled by default via `SAS_RAM_MCP_LANDING_PAGE_ENABLED=true`; returns `404` when explicitly set to `false`; never an MCP protocol endpoint).
+- `/mcp` *(not claimed by MCPRAM)*: Separate official SAS Viya MCP Server — MCPRAM must not overwrite or interfere with this route.
 - `/.well-known/oauth-protected-resource/sas-ram-mcp` (no rewrite): RFC 9728 Protected Resource Metadata.
 - `oauth-proxy` only (prefix-rewritten to FastMCP internal paths):
   - `/.well-known/oauth-authorization-server/sas-ram-mcp` -> `/.well-known/oauth-authorization-server`
@@ -137,7 +138,7 @@ Optional manifests in [`deploy/kubernetes/networkpolicy.yaml`](../deploy/kuberne
 - Tool surface exposes exactly `16` tools by default (`SAS_RAM_MCP_ENABLE_WRITE=false`), or `21` tools only when `SAS_RAM_MCP_ENABLE_WRITE=true` (`0` `DESTRUCTIVE` tools).
 - For `oauth-proxy`, the RWO PVC is bound and writable, and ordinary pod deletion/recreation preserves active client sessions without a new login when the PVC and `SAS_RAM_MCP_JWT_SIGNING_KEY` are unchanged.
 - `NetworkPolicy` permits ingress-to-pod and pod-to-SAS-Viya HTTPS while blocking arbitrary external destinations.
-- Browser landing page (`GET /ram-mcp`): returns `404` when `SAS_RAM_MCP_LANDING_PAGE_ENABLED=false`; when set to `true` and rolled out, returns `200 text/html; charset=utf-8` with security headers, zero user data, and the configured `/sas-ram-mcp` MCP endpoint while `/sas-ram-mcp`, OAuth flows, and shared-host `/mcp` remain unchanged.
+- Browser landing page (`GET /ram-mcp`): enabled by default (`SAS_RAM_MCP_LANDING_PAGE_ENABLED=true`), returning `200 text/html; charset=utf-8` with security headers, zero user data, and the configured `/sas-ram-mcp` MCP endpoint while `/sas-ram-mcp`, OAuth flows, and shared-host `/mcp` remain unchanged (returns `404` when explicitly disabled with `SAS_RAM_MCP_LANDING_PAGE_ENABLED=false`).
 
 ### Minimal Production Observability Requirements
 

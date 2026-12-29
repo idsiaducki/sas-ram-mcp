@@ -62,6 +62,20 @@ Esta guía relaciona síntomas comunes de usuarios principiantes y operadores co
 - **No haga esto**: nunca registre URIs de redirección `http://localhost` ni URIs con comodines en SASLogon.
 - **Referencia detallada**: [TROUBLESHOOTING.md §6](../../../TROUBLESHOOTING.md#6-oauth-callback--redirect-mismatch).
 
+### "The application is not authorized to use SAS Logon Manager."
+
+- **Qué significa**: el cliente OAuth público upstream `sas-ram-mcp` en SASLogon falta (HTTP `404`) o no cumple el contrato requerido (`allowpublic: true`, `autoapprove: true`, `scope: ["openid"]`, `authorized_grant_types: ["authorization_code", "refresh_token"]`, callback `https://<MCPRAM_HOST>/sas-ram-mcp/auth/callback`). El estado `READY 1/1` en Kubernetes confirma únicamente la salud del contenedor y **no** demuestra la disponibilidad OAuth upstream en SASLogon.
+- **Dos capas OAuth**: el **registro de cliente upstream en SASLogon** crea `sas-ram-mcp` en SASLogon una vez por host SAS Viya; el **DCR / CIMD downstream en FastMCP** registra clientes MCP individuales (como `mcp-remote` o Visual Studio Code) en el `OAuthProxy` de MCPRAM.
+- **Comprobaciones seguras**: un administrador de SAS Viya debe proporcionar un `SAS_ADMIN_TOKEN` efímero (la consulta y el registro de clientes SASLogon requieren privilegios administrativos). Si realizó la instalación mediante el instalador automatizado ([docs/quickstart/02-kubernetes-streamable-http.md](../../quickstart/02-kubernetes-streamable-http.md)), ejecute un dry-run de solo lectura con `VIYA_HOST`, `IMAGE_REF`, `NS` y `SAS_ADMIN_TOKEN` definidos y compruebe `SASLOGON_CLIENT_VERIFICATION`:
+  - `VERIFIED`: el cliente `sas-ram-mcp` existente cumple el contrato y se conserva.
+  - `REGISTERED`: el cliente ausente se creó con `--apply --register-oauth-client` y se verificó mediante `GET`.
+  - `MISSING`: el cliente devolvió HTTP `404` (use `--apply --register-oauth-client` únicamente cuando sea `MISSING` en la ruta del instalador automatizado; nunca sobrescribe un cliente existente).
+  - `INVALID`: el cliente existente falló la validación de contrato o SASLogon devolvió un estado inesperado; falla de forma segura sin sobrescribir.
+  - `SKIPPED`: `SAS_ADMIN_TOKEN` no estaba definido; no se verificó el cliente OAuth upstream.
+- **Cómo solucionarlo**: verifique o registre `sas-ram-mcp` (instalador automatizado con `--apply --register-oauth-client` cuando sea `MISSING`, o según [docs/remote-oauth-registration.md](../../remote-oauth-registration.md) para Kustomize manual), ejecute de inmediato `unset SAS_ADMIN_TOKEN`, vuelva a conectar su cliente MCP, complete el inicio de sesión en el navegador y el consentimiento de FastMCP, y valide que `ram_status` devuelva `status: ok` y API `version: 1`.
+- **No haga esto**: nunca pegue `SAS_ADMIN_TOKEN` en registros, configuraciones ni argumentos CLI, nunca deje `SAS_ADMIN_TOKEN` exportado tras la verificación y nunca ejecute `scripts/install_k8s.py --apply` sobre una instalación Kustomize manual independiente.
+- **Referencia detallada**: [TROUBLESHOOTING.md §6a](../../../TROUBLESHOOTING.md#6a-the-application-is-not-authorized-to-use-sas-logon-manager).
+
 ---
 
 ## `mcp-remote` dejó de funcionar después de un despliegue
@@ -177,7 +191,7 @@ Esta guía relaciona síntomas comunes de usuarios principiantes y operadores co
   kubectl -n "<NAMESPACE>" get pvc sas-ram-mcp-oauth-state
   ```
 - **Cómo solucionarlo**:
-  1. Asegúrese de que `sas-ram-mcp-oauth-state` esté `Bound` y sea escribible por el usuario del contenedor (materialice `fsGroup` en su overlay si su clúster monta volúmenes RWO con propietario root).
+  1. Asegúrese de que `sas-ram-mcp-oauth-state` esté `Bound` y sea escribible por el usuario del contenedor (`deploy/kubernetes/overlays/oauth-proxy/deployment-patch.yaml` define `fsGroup: 10001`; adapte `fsGroup` en un overlay de entorno para los SCC `restricted` / `restricted-v2` de OpenShift si es necesario).
   2. Asegúrese de que `Secret/sas-ram-mcp-secrets` exista con una clave `SAS_RAM_MCP_JWT_SIGNING_KEY` de `>=32` caracteres.
   3. Asegúrese de que `SAS_RAM_BASE_URL`, `SAS_RAM_MCP_TOKEN_ISSUER` y `SAS_RAM_MCP_JWKS_URI` sean URLs HTTPS válidas sin valores `<PLACEHOLDER>` restantes.
 - **No haga esto**: no ejecute el contenedor como `root` ni conceda SCC permisivos de OpenShift (`anyuid` / `privileged`) para eludir permisos de volumen.

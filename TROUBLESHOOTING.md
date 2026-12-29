@@ -169,10 +169,10 @@ Clearing `~/.mcp-auth` forces a clean Dynamic Client Registration (`POST /regist
 
 ## 14. Browser Landing Page (`GET /ram-mcp`)
 
-- **`GET /ram-mcp` returns `404`**: Confirm `SAS_RAM_MCP_LANDING_PAGE_ENABLED=true` is set on the remote HTTP server (the default is `false`, omitting `/ram-mcp` from the route table) and verify your Ingress / `HTTPProxy` routes `/ram-mcp` to `sas-ram-mcp:8000` without rewriting.
+- **`GET /ram-mcp` returns `404`**: `SAS_RAM_MCP_LANDING_PAGE_ENABLED` defaults to `true` (serving the informational HTML-only landing page at `GET /ram-mcp`). It returns `404` when explicitly disabled with `SAS_RAM_MCP_LANDING_PAGE_ENABLED=false` or when your Ingress / `HTTPProxy` does not route `/ram-mcp` to `sas-ram-mcp:8000` without rewriting.
 - **Displayed MCP endpoint URL is unexpected**: Verify `SAS_RAM_MCP_BASE_URL` ends with the configured `SAS_RAM_MCP_HTTP_PATH` (including any external gateway prefix). MCPRAM derives URLs solely from trusted configuration and ignores untrusted `Host` / `X-Forwarded-*` headers.
 - **Displayed `WRITE` gate status looks stale after a configuration change**: Restart or roll out the `sas-ram-mcp` pod so startup configuration reloads (`Cache-Control: no-store` prevents browser caching).
-- **Navigating to `/mcp` opens another page on a shared SAS Viya host**: In shared-host SAS Viya deployments, `/mcp` belongs to the existing SAS Viya MCP Server; MCPRAM's browser landing page is always `/ram-mcp` and its MCP protocol endpoint is configured separately (for example, `/sas-ram-mcp`).
+- **Navigating to `/mcp` opens another page on a shared SAS Viya host**: Keep the three routes distinct — `/ram-mcp` is MCPRAM's informational HTML-only landing page, `/sas-ram-mcp` is MCPRAM's MCP protocol endpoint, and `/mcp` belongs to the separate official SAS Viya MCP Server.
 
 ## 15. Getting Help
 

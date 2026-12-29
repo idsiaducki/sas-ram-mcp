@@ -123,7 +123,7 @@ Considerações importantes para o operador:
 - **`StorageClass` fornecido pelo operador**: `storageClassName` é omitido intencionalmente no PVC genérico. Materialize um `<STORAGE_CLASS>` de sistema de arquivos RWO aprovado no seu overlay de ambiente que ofereça suporte a renomeação atômica e semântica `fsync`.
 - **Por que `replicas: 1` e `strategy: Recreate` são obrigatórios**: volumes RWO só podem ser montados em um nó por vez, e o `FileTreeStore` suporta um único escritor. `strategy: Recreate` encerra o pod antigo e libera o volume antes de iniciar o novo pod.
 - **Por que a desanexação/anexação pode levar algum tempo**: quando um pod muda de nó, o controlador de nuvem ou armazenamento precisa desanexar com segurança o volume RWO do nó anterior antes de anexá-lo ao novo nó. Uma breve pausa é normal.
-- **Configuração de `fsGroup`**: os manifestos base omitem `runAsUser`, `runAsGroup` e `fsGroup` fixos; o overlay `oauth-proxy` (`deploy/kubernetes/overlays/oauth-proxy/deployment-patch.yaml`) define `fsGroup: 10001` e `fsGroupChangePolicy: OnRootMismatch` para que volumes RWO sejam graváveis pelo contêiner não root (`10001:10001`):
+- **Configuração de `fsGroup`**: os manifestos base (`deploy/kubernetes/base/`) são neutros quanto a `fsGroup` (omitem `runAsUser`, `runAsGroup` e `fsGroup` fixos), enquanto o overlay `oauth-proxy` (`deploy/kubernetes/overlays/oauth-proxy/deployment-patch.yaml`) define explicitamente `fsGroup: 10001` e `fsGroupChangePolicy: OnRootMismatch` para que o PVC `ReadWriteOnce` de estado OAuth seja gravável pelo contêiner não root (`10001:10001`):
 
 ```yaml
 spec:
@@ -133,7 +133,7 @@ spec:
         fsGroup: 10001
 ```
 
-- **Nota sobre OpenShift**: os manifestos neutros quanto a UID/GID/`fsGroup` do MCPRAM são `DESIGN-COMPATIBLE / LIVE-VALIDATION-PENDING` para SCCs `restricted` / `restricted-v2` do OpenShift. Valide admissão com UID arbitrário, persistência de arquivos `0600` entre reinícios e rotulagem SELinux/MCS em um cluster OpenShift de não produção antes de ir para produção.
+- **Nota sobre OpenShift**: `deploy/kubernetes/base/` é neutro quanto a UID/GID/`fsGroup` por design, enquanto o overlay `oauth-proxy` define `fsGroup: 10001` para gravação padrão em PVCs RWO no Kubernetes. Ambientes OpenShift com SCCs `restricted` / `restricted-v2` podem exigir adaptar ou remover o `fsGroup: 10001` fixo em um overlay de ambiente para corresponder à faixa `fsGroup` alocada ao namespace (nunca desabilite controles de segurança nem conceda SCCs `anyuid` / `privileged`). Compatibilidade de design não equivale a validação ao vivo (`LIVE-VALIDATION-PENDING`); valide admissão com UID arbitrário, persistência de arquivos `0600` entre reinícios e rotulagem SELinux/MCS em um cluster OpenShift de não produção antes de ir para produção.
 - **Não faça backup deste PVC**: o estado OAuth contém registros de sessão criptografados recuperáveis mediante novo login.
 
 ## 7. Configurar o `Deployment`
@@ -280,27 +280,24 @@ curl --fail --silent --show-error \
 
 Mantenha as duas camadas OAuth distintas:
 
-- **Registro de cliente upstream no SASLogon**: o cliente público `sas-ram-mcp` deve existir no SASLogon com o callback `https://<VIYA_HOST>/sas-ram-mcp/auth/callback` (`allowpublic: true`, `autoapprove: true`, `scope: ["openid"]`, `authorized_grant_types: ["authorization_code", "refresh_token"]`). Nenhuma configuração manual no SAS Environment Manager é necessária.
+- **Registro de cliente upstream no SASLogon**: o cliente público `sas-ram-mcp` deve existir no SASLogon com o callback `https://<MCPRAM_HOST>/sas-ram-mcp/auth/callback` (`allowpublic: true`, `autoapprove: true`, `scope: ["openid"]`, `authorized_grant_types: ["authorization_code", "refresh_token"]`; consulte [docs/remote-oauth-registration.md](../../remote-oauth-registration.md)). Nenhuma configuração manual no SAS Environment Manager é necessária.
 - **DCR / CIMD downstream no FastMCP**: clientes MCP (como `mcp-remote` via DCR ou Visual Studio Code via CIMD) registram-se no `OAuthProxy` do MCPRAM, nunca diretamente no SASLogon.
 
-Use `scripts/install_k8s.py` com um `SAS_ADMIN_TOKEN` autorizado para verificar o cliente upstream (somente leitura) ou registrá-lo explicitamente caso ausente com `--register-oauth-client` (que nunca sobrescreve um cliente existente e valida o cliente criado por meio de um `GET` subsequente):
+Mantenha os dois fluxos de instalação Kubernetes separados — **não** os combine:
+
+- **Instalação automatizada (`scripts/install_k8s.py`)**: siga [docs/quickstart/02-kubernetes-streamable-http.md](../../quickstart/02-kubernetes-streamable-http.md). O instalador gerencia preflight, dry-run no servidor, `--apply`, verificação do cliente OAuth upstream (`SAS_ADMIN_TOKEN`) e registro opcional `--register-oauth-client`. Exige `VIYA_HOST` e `IMAGE_REF`, utiliza `NS` (padrão `viya`) e `KUBECONFIG` conforme necessário, e preserva `READ_ONLY` como padrão, `WRITE` por opt-in explícito e `DESTRUCTIVE` desabilitado. Seus estados `SASLOGON_CLIENT_VERIFICATION` são `VERIFIED`, `REGISTERED`, `MISSING`, `INVALID` e `SKIPPED`.
+- **Instalação manual com Kustomize (este guia)**: **não** execute `scripts/install_k8s.py --apply` após o Passo 12, pois isso renderizaria e aplicaria novamente o overlay padrão. Em vez disso, verifique o cliente SASLogon upstream `sas-ram-mcp` diretamente via HTTPS verificado usando um `SAS_ADMIN_TOKEN` efêmero (e registre-o conforme [docs/remote-oauth-registration.md](../../remote-oauth-registration.md) se HTTP `404` for retornado):
 
 ```bash
 export SAS_ADMIN_TOKEN="<EPHEMERAL_SAS_ADMIN_TOKEN>"
-python3 scripts/install_k8s.py
-# If SASLOGON_CLIENT_VERIFICATION=MISSING, register explicitly:
-python3 scripts/install_k8s.py --apply --register-oauth-client && unset SAS_ADMIN_TOKEN
+curl --fail --silent --show-error \
+  -H "Authorization: Bearer ${SAS_ADMIN_TOKEN}" \
+  -H "Accept: application/json" \
+  "<VIYA_URL>/SASLogon/oauth/clients/sas-ram-mcp" | jq .
+unset SAS_ADMIN_TOKEN
 ```
 
-Reconheça os estados de `SASLOGON_CLIENT_VERIFICATION` do instalador:
-
-- `VERIFIED`: o cliente `sas-ram-mcp` existente corresponde ao contrato completo e é preservado.
-- `SKIPPED`: `SAS_ADMIN_TOKEN` não foi fornecido; a prontidão OAuth upstream não foi verificada.
-- `MISSING`: o cliente retornou HTTP `404`; falha fechada a menos que `--register-oauth-client` seja informado.
-- `INVALID`: o cliente existente falhou na validação de contrato (propriedade divergente informada) ou retornou status HTTP inesperado; falha fechada antes da aplicação.
-- `REGISTERED`: o cliente ausente foi criado com `--apply --register-oauth-client` e verificado via `GET`.
-
-Se o login no navegador falhar com `"The application is not authorized to use SAS Logon Manager."` enquanto o pod está `READY 1/1`, o cliente SASLogon upstream `sas-ram-mcp` está ausente ou mal configurado; execute o comando de verificação acima para diagnosticar e corrigir.
+O status `READY 1/1` no Kubernetes não comprova que a autenticação OAuth está funcional; uma instalação bem-sucedida exige concluir uma chamada de ferramenta MCP autenticada (`ram_status` no Passo 17). Se o login no navegador falhar com `"The application is not authorized to use SAS Logon Manager."` enquanto o pod está `READY 1/1`, consulte [07 — Solução de problemas](07-troubleshooting.md).
 
 ## 16. Validar `/ram-mcp` (se habilitado)
 

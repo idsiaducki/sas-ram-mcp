@@ -60,6 +60,20 @@ This guide maps common beginner and operator symptoms to likely causes, safe che
 - **What NOT to do**: Never register `http://localhost` redirect URIs or wildcard redirect URIs in SASLogon.
 - **Detailed reference**: [TROUBLESHOOTING.md §6](../../../TROUBLESHOOTING.md#6-oauth-callback--redirect-mismatch).
 
+### "The application is not authorized to use SAS Logon Manager."
+
+- **What it means**: The upstream SASLogon public OAuth client `sas-ram-mcp` is missing (HTTP `404`) or does not match the required contract (`allowpublic: true`, `autoapprove: true`, `scope: ["openid"]`, `authorized_grant_types: ["authorization_code", "refresh_token"]`, callback `https://<MCPRAM_HOST>/sas-ram-mcp/auth/callback`). Kubernetes `READY 1/1` confirms container health only and does **not** prove upstream SASLogon OAuth readiness.
+- **Two OAuth layers**: **Upstream SASLogon client registration** creates `sas-ram-mcp` in SASLogon once per SAS Viya host; **downstream FastMCP DCR / CIMD** registers individual MCP clients (such as `mcp-remote` or Visual Studio Code) against MCPRAM's `OAuthProxy`.
+- **Safe checks**: A SAS Viya administrator must supply an ephemeral `SAS_ADMIN_TOKEN` (SASLogon client lookup and registration require administrative privileges). If you installed via the automated installer ([docs/quickstart/02-kubernetes-streamable-http.md](../../quickstart/02-kubernetes-streamable-http.md)), run a read-only dry-run with `VIYA_HOST`, `IMAGE_REF`, `NS`, and `SAS_ADMIN_TOKEN` set, and check `SASLOGON_CLIENT_VERIFICATION`:
+  - `VERIFIED`: Existing `sas-ram-mcp` client matches the contract and is preserved.
+  - `REGISTERED`: Missing client was created with `--apply --register-oauth-client` and verified by `GET`.
+  - `MISSING`: Client returned HTTP `404` (use `--apply --register-oauth-client` only when `MISSING` on the automated installer path; it never overwrites an existing client).
+  - `INVALID`: Existing client failed contract validation or SASLogon returned an unexpected status; fails closed without overwriting.
+  - `SKIPPED`: `SAS_ADMIN_TOKEN` was not set; upstream OAuth client was not verified.
+- **How to fix**: Verify or register `sas-ram-mcp` (automated installer with `--apply --register-oauth-client` when `MISSING`, or per [docs/remote-oauth-registration.md](../../remote-oauth-registration.md) for manual Kustomize), immediately run `unset SAS_ADMIN_TOKEN`, reconnect your MCP client, complete browser sign-in and FastMCP consent, and verify `ram_status` returns `status: ok` and API `version: 1`.
+- **What NOT to do**: Never paste `SAS_ADMIN_TOKEN` into logs, configs, or CLI arguments, never leave `SAS_ADMIN_TOKEN` exported after verification, and never run `scripts/install_k8s.py --apply` over a separate manual Kustomize installation.
+- **Detailed reference**: [TROUBLESHOOTING.md §6a](../../../TROUBLESHOOTING.md#6a-the-application-is-not-authorized-to-use-sas-logon-manager).
+
 ---
 
 ## mcp-remote stopped working after a deployment
@@ -175,7 +189,7 @@ This guide maps common beginner and operator symptoms to likely causes, safe che
   kubectl -n "<NAMESPACE>" get pvc sas-ram-mcp-oauth-state
   ```
 - **How to fix**:
-  1. Ensure `sas-ram-mcp-oauth-state` is `Bound` and writable by the container user (materialize `fsGroup` in your overlay if your cluster mounts RWO volumes root-owned).
+  1. Ensure `sas-ram-mcp-oauth-state` is `Bound` and writable by the container user (`deploy/kubernetes/overlays/oauth-proxy/deployment-patch.yaml` sets `fsGroup: 10001`; adapt `fsGroup` in an environment overlay for OpenShift `restricted` / `restricted-v2` SCCs if required).
   2. Ensure `Secret/sas-ram-mcp-secrets` exists with a `>=32` character `SAS_RAM_MCP_JWT_SIGNING_KEY`.
   3. Ensure `SAS_RAM_BASE_URL`, `SAS_RAM_MCP_TOKEN_ISSUER`, and `SAS_RAM_MCP_JWKS_URI` are valid HTTPS URLs with no leftover `<PLACEHOLDER>` values.
 - **What NOT to do**: Do not run the container as `root` or grant permissive OpenShift SCCs (`anyuid` / `privileged`) to bypass volume permissions.
